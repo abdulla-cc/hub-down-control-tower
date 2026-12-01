@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { classifyEmail } from './intake-precheck.mjs'
 
@@ -51,6 +54,7 @@ test('checks an encoded subject and leaves HTML-only content for the backend', (
 
 test('both n8n exports use the shared pre-check and pass the original raw email through', async () => {
   const source = readFileSync(new URL('intake-precheck.mjs', import.meta.url), 'utf8')
+    .replace(/\r\n?/g, '\n')
     .replace(/\nexport \{ classifyEmail \}\s*$/, '').trimEnd()
   const raw = eml(gmailSender, 'Subject: JURY LIVE 03', 'Content-Type: text/plain',
     'Content-Transfer-Encoding: base64', '', Buffer.from(hostileText).toString('base64'), '')
@@ -62,5 +66,28 @@ test('both n8n exports use the shared pre-check and pass the original raw email 
     const [item] = await new AsyncFunction('$input', code)({ all: () => [{ json: { raw } }] })
     assert.equal(item.json.raw, raw)
     assert.equal(item.json.intake.verdict, 'suspicious')
+  }
+})
+
+test('sync generates identical LF exports from CRLF and CR source checkouts', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'n8n-precheck-sync-'))
+  const filenames = ['DHL_Email_Intake.json', 'DHL_Gmail_Intake.json']
+  const source = readFileSync(new URL('intake-precheck.mjs', import.meta.url), 'utf8')
+    .replace(/\r\n?/g, '\n')
+  const script = readFileSync(new URL('sync-precheck.mjs', import.meta.url), 'utf8')
+  const exports = filenames.map(filename => readFileSync(new URL(filename, import.meta.url), 'utf8')
+    .replace(/\r\n?/g, '\n'))
+  try {
+    writeFileSync(join(directory, 'sync-precheck.mjs'), script)
+    for (const eol of ['\r\n', '\r']) {
+      writeFileSync(join(directory, 'intake-precheck.mjs'), source.replace(/\n/g, eol))
+      filenames.forEach((filename, index) => writeFileSync(join(directory, filename), exports[index].replace(/\n/g, eol)))
+      execFileSync(process.execPath, [join(directory, 'sync-precheck.mjs')])
+      filenames.forEach((filename, index) => {
+        assert.equal(readFileSync(join(directory, filename), 'utf8'), exports[index])
+      })
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
   }
 })
