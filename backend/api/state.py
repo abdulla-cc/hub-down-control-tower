@@ -11,11 +11,12 @@ pipeline re-runs after every drop-in, so events follow published-time order (NHT
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, ClassVar
 
 from backend.api import models as m
 from backend.api.stubs import STUB_ACTIONS
@@ -26,6 +27,7 @@ from backend.llm import LLM, OffLLM
 from backend.loader import Network
 from backend.notices import NoticeConfig
 from backend.pipeline import PipelineResult, Processed, run
+from backend.planner import Plan, Planner, Route
 from backend.retrieval import build_index
 from backend.rules import Rules
 from backend.timeutil import TimeConfig, to_iso
@@ -35,9 +37,8 @@ ALLOWED_SPEEDS = (1, 5, 20, 60)
 FEED_LIMIT = 1000
 
 PLACEHOLDER_ENDPOINTS = [
-    "GET /emails (category of non-notice mail: LLM step, Phase 3c)", "GET /impact", "GET /actions (2 examples)",
-    "GET /shipments (status, route)", "POST /chat", "POST /export (plan.csv, approvals.csv empty)",
-    "POST /releases (501)", "GET /stream (501)",
+    "GET /actions (2 examples; real actions from the plan in Phase 5)", "POST /chat (Phase 7)",
+    "POST /releases (501, Phase 6)", "GET /stream (501, optional)",
 ]
 
 
@@ -68,6 +69,11 @@ class AppState:
     cfg: TimeConfig = field(init=False)
 
     def __post_init__(self) -> None:
+        self.lock = threading.RLock()  # drop-in jobs run in a background thread
+        self.plan_rev = 0
+        self._net_key = hash((tuple(sorted((l.leg_id, l.capacity_kg, l.depart_h) for l in self.network.legs.values())),
+                              tuple(sorted((s.shipment_id, s.updated_h, s.weight_kg, s.hold_until_h)
+                                           for s in self.network.shipments.values()))))
         self.cfg = TimeConfig.from_rules(self.rules)
         self.ncfg = NoticeConfig.build(self.rules, self.network)
         self.max_h = float(self.rules.get("time.window_end_h"))
@@ -87,6 +93,7 @@ class AppState:
         self._action_n = 0
         self._escalated: set[tuple[str, str]] = set()
         self._rerun()
+        self._replan()
         for spec in STUB_ACTIONS:
             self._add_action(spec)
         self._auto_escalate()
@@ -100,6 +107,37 @@ class AppState:
         self.events = [self._event_model(e) for e in self.result.resolution.events]
         self.index = build_index(self.network, list(self.emails.values()))  # Phase 3d: shared RAG base
         return [e.event_id for e in self.events if before.get(e.event_id) != e]
+
+    _PLAN_CACHE: ClassVar[dict[tuple, Plan]] = {}  # same network + rules + events -> same plan (pure planner)
+
+    def _replan(self) -> float:
+        """Phase 4: plan every shipment over the live events. Returns seconds taken.
+        A drop-in that changes no event (a customer question, a rumour) reuses the plan."""
+        t = time.perf_counter()
+        events = self.result.resolution.events
+        key = (self._net_key, self.rules.version, tuple(sorted(
+            (e.kind, e.hub, e.origin, e.dest, e.mode, round(e.from_h, 4), round(e.to_h, 4), e.factor)
+            for e in events if e.live)))
+        plan = self._PLAN_CACHE.get(key)
+        if plan is None:
+            plan = Planner(self.network, self.rules, events).plan()
+            if len(self._PLAN_CACHE) > 8:
+                self._PLAN_CACHE.clear()
+            self._PLAN_CACHE[key] = plan
+        with self.lock:
+            self.plan: Plan = plan  # swapped in one step: readers see the old or the new plan
+            self.plan_rev += 1
+            self.bump("plan", [])
+        return time.perf_counter() - t
+
+    def route(self, shipment_id: str) -> Route:
+        return self.plan.routes[shipment_id]
+
+    def status_of(self, r: Route) -> str:
+        if r.delivered:
+            return "late" if r.late_h > 0 else "on_time"
+        hold = r.shipment.hold_until_h
+        return "on_hold" if hold is not None and hold >= self.max_h else "undelivered"
 
     @staticmethod
     def _event_model(e: Event) -> m.NetworkEvent:
@@ -268,35 +306,68 @@ class AppState:
                 e = RawEmail(**{**e.__dict__, "published_h": self.clock_hour()})
             parsed.append(e)
         parsed.sort(key=lambda e: e.published_h)  # published-time order (NHT-1.4 §2)
-        for e in parsed:
-            self.emails[e.email_id] = e
         ids = [e.email_id for e in parsed]
-        self.bump("email", ids)
-        changed = self._rerun()  # one resolution for the whole batch, in published-time order
-        if changed:
-            self.bump("event", changed)
-        self._auto_escalate()
-        job = self._new_job("email_ingest", ids, changed)
+        with self.lock:
+            for e in parsed:
+                self.emails[e.email_id] = e
+            self.bump("email", ids)
+            job = self._new_job("email_ingest", ids)
+        threading.Thread(target=self._process_job, args=(job.job_id, ids), daemon=True).start()
         return m.IngestResponse(job_id=job.job_id, email_id=ids[0], email_ids=ids, rev=self.rev)
 
-    def _new_job(self, kind: str, email_ids: list[str], changed: list[str]) -> m.Job:
+    JOB_STEPS = ["parse", "trust", "classify", "extract", "validate", "resolve_events", "replan", "actions"]
+
+    def _new_job(self, kind: str, email_ids: list[str]) -> m.Job:
         self._job_n += 1
-        ps = [self.processed(i) for i in email_ids]
-        detail = {
-            "parse": f"{len(ps)} email(s)",
-            "trust": ", ".join(f"{p.email.email_id} {p.trust.trust}" for p in ps),
-            "classify": ", ".join(f"{p.email.email_id} {p.category}" for p in ps),
-            "extract": ", ".join(f"{p.email.email_id}: {len(p.extraction.candidates)} event(s)" for p in ps),
-            "validate": ", ".join(f"{p.email.email_id} needs review" for p in ps if p.needs_review) or "ok",
-            "resolve_events": f"{len(changed)} event(s) changed",
-            "replan": "placeholder (Phase 4)", "actions": "escalations raised for suspicious mail",
-        }
-        steps = [m.JobStep(name=n, state="done", detail=d) for n, d in detail.items()]
-        changes = [c for i in email_ids for c in self.result.resolution.changes.get(i, [])]
-        job = m.Job(job_id=f"JOB-{self._job_n:04d}", kind=kind, state="done", progress=1.0, steps=steps,
-                    result={"email_ids": email_ids, "event_changes": changes, "rev": self.rev})
+        steps = [m.JobStep(name=n, state="done" if n == "parse" else "pending",
+                           detail=f"{len(email_ids)} email(s)" if n == "parse" else "") for n in self.JOB_STEPS]
+        job = m.Job(job_id=f"JOB-{self._job_n:04d}", kind=kind, state="running", progress=1 / len(steps),
+                    steps=steps, result=None)
         self.jobs[job.job_id] = job
         return job
+
+    def _job_step(self, job_id: str, name: str, state: str, detail: str = "") -> None:
+        job = self.jobs[job_id]
+        steps = [st.model_copy(update={"state": state, "detail": detail}) if st.name == name else st
+                 for st in job.steps]
+        done = sum(st.state == "done" for st in steps)
+        self.jobs[job_id] = job.model_copy(update={"steps": steps, "progress": round(done / len(steps), 2)})
+
+    def _process_job(self, job_id: str, ids: list[str]) -> None:
+        """Same pipeline as the inbox: rules (+ LLM for open mail), events, then a full re-plan,
+        once for the whole batch, in published-time order. Progress is visible on /jobs."""
+        try:
+            for name in ("trust", "classify", "extract", "validate", "resolve_events"):
+                self._job_step(job_id, name, "running")
+            with self.lock:
+                changed = self._rerun()
+                if changed:
+                    self.bump("event", changed)
+                self._auto_escalate()
+            ps = [self.processed(i) for i in ids]
+            detail = {
+                "trust": ", ".join(f"{p.email.email_id} {p.trust.trust}" for p in ps),
+                "classify": ", ".join(f"{p.email.email_id} {p.category} ({p.category_by})" for p in ps),
+                "extract": ", ".join(f"{p.email.email_id}: {len(p.extraction.candidates)} event(s)" for p in ps),
+                "validate": ", ".join(f"{p.email.email_id} needs review" for p in ps if p.needs_review) or "ok",
+                "resolve_events": f"{len(changed)} event(s) changed",
+            }
+            for name, d in detail.items():
+                self._job_step(job_id, name, "done", d)
+            self._job_step(job_id, "replan", "running", "planning every shipment")
+            secs = self._replan()
+            routes = self.plan.routes.values()
+            self._job_step(job_id, "replan", "done", f"{sum(not r.delivered for r in routes)} undelivered, "
+                                                     f"{sum(r.late_h > 0 for r in routes)} late ({secs:.1f} s)")
+            self._job_step(job_id, "actions", "done", "escalations raised for suspicious mail")
+            changes = [c for i in ids for c in self.result.resolution.changes.get(i, [])]
+            with self.lock:
+                self.jobs[job_id] = self.jobs[job_id].model_copy(update={
+                    "state": "done", "progress": 1.0,
+                    "result": {"email_ids": ids, "event_changes": changes, "rev": self.rev, "plan_rev": self.plan_rev}})
+        except Exception as e:  # never leave a job running forever; the error is shown to the user
+            self.jobs[job_id] = self.jobs[job_id].model_copy(update={
+                "state": "failed", "error": m.ErrorBody(code="job_failed", message=f"{type(e).__name__}: {e}")})
 
     # ------------------------------------------------------------------ network
     def network_at(self, h: float) -> m.NetworkState:

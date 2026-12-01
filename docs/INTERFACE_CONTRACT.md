@@ -1,6 +1,6 @@
 # Control Tower Interface Contract
 
-**Version 0.5** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
+**Version 0.6** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
 Read this file and you can build your part without asking the backend. If something is missing, add it to §12 Open questions and ping Abdalla.
 
 ---
@@ -328,7 +328,8 @@ Returns a **Job** (§6.12). Poll every 500 ms until `state` is `done` or `failed
   ],
   "result": null, "error": null }
 ```
-On `done`: `result = { "email_ids": ["D001"], "event_changes": [...], "rev": 58 }`. Errors: `404 not_found`.
+On `done`: `result = { "email_ids": ["D001"], "event_changes": [...], "rev": 58, "plan_rev": 3 }`. Errors: `404 not_found`.
+The work runs in the background: `POST /emails/ingest` returns at once with `state: "running"`; steps turn `done` one by one; `replan` takes a few seconds (it re-plans every shipment) and its `detail` says how many shipments are late / undelivered. A drop-in that changes no event reuses the current plan. On an error the job ends `failed` with `error.message`.
 
 ### 5.8 `GET /network?h=`
 Network state at hour `h` (default clock hour) (Screen 3). Only events in effect at `h` with status `active` or `extended`.
@@ -933,3 +934,4 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 | 0.3 | 2026-12-01 | Frontend questions settled (#1 React + Vite, #2 1 s polling, #3 frontend-owned coordinates, #9 clock). §2: CORS for port 5173, backend serves `frontend/dist` at hand-in. §5.3: **`speed` meaning changed** from hours per second (0.25–24) to a multiplier in {1, 5, 20, 60}, 1× = 1 simulated minute per real second; clock starts paused; server owns the clock. §5.6: batch drop-in (`file` repeated or `raws`), new `email_ids`, immediate processing in published-time order, one re-plan per batch. |
 | 0.4 | 2026-12-01 | Phase 2 skeleton live (`python -m backend`). Added: `health.placeholders`; `not_planned` shipment status; Action `autonomy` object (level, approver, fallback, badge) from `config/autonomy.yaml`; accepting an action that needs a written approval auto-raises an `approval_request` (L3); L3 actions are auto-accepted and routed; "never" actions are refused by the backend. `related_actions` in email detail documented as `{action_id, type, state, title}`. No renames. |
 | 0.5 | 2026-12-01 | Phase 3a live: tags, traces, events and `events.json` come from the rules pipeline (no more placeholder events). Real NHT-1.4 sections in examples. Suspicious mail is reported to the Hub Security Desk automatically (L3 escalation); an email asking to lift a customs hold is `suspicious` + `customs_request` and also alerts Priya Nair (4420), citing NOH-3.2 §6. Non-notice mail keeps `category_by: fallback` + `needs_review` until the LLM step. No field changes. |
+| 0.6 | 2026-12-01 | Phase 4 live: `/shipments` and `/shipments/{id}` return the real route (legs with load and capacity, waits), status (`on_time` / `late` / `undelivered` / `on_hold`), ETA, cost lines with rule keys and `why[]` (rule citations, refused departures with their source notice in `event_ids`). `/impact` is real (service counts, key-account delivery % vs the 85 % line, at-risk list, cost by component). `/export` writes the real `plan.csv` and `approvals.csv`. Drop-ins are processed in the background with step-by-step progress and a full re-plan; job `result` gains `plan_rev`. No renames. |

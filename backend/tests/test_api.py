@@ -33,6 +33,18 @@ def client(fake, tmp_path):
     return TestClient(app)
 
 
+def wait_job(client, job_id, timeout_s=60.0):
+    """Drop-ins are processed in a background thread (contract §5.7): poll like the frontend does."""
+    import time
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        job = client.get(f"{API_PREFIX}/jobs/{job_id}").json()
+        if job["state"] in ("done", "failed"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"job {job_id} still running after {timeout_s} s")
+
+
 def get(client, path, **params):
     r = client.get(API_PREFIX + path, params=params)
     assert r.status_code == 200, r.text
@@ -101,7 +113,10 @@ def test_drop_in_batch_sorted_and_feed(client):
     assert len(body["email_ids"]) == 2
     first = get(client, "/emails/" + body["email_ids"][0])["email"]
     assert first["subject"] == "test early"  # published-time order
-    assert get(client, "/jobs/" + body["job_id"])["state"] == "done"
+    job = wait_job(client, body["job_id"])
+    assert job["state"] == "done" and job["progress"] == 1.0
+    assert [st["name"] for st in job["steps"]][-2:] == ["replan", "actions"]
+    assert all(st["state"] == "done" for st in job["steps"])
     feed = get(client, "/changes", since_rev=rev0)
     assert any(c["kind"] == "email" and c["ids"] == body["email_ids"] for c in feed["changes"])
     # drop-ins show even when ahead of the clock (clock is at h0)
@@ -112,6 +127,7 @@ def test_drop_in_eml_upload_and_errors(client):
     raw = (DATA_DIR / "inbox" / "E01_12010210.eml").read_bytes()
     r = client.post(API_PREFIX + "/emails/ingest", files={"file": ("copy.eml", raw, "message/rfc822")})
     assert r.status_code == 202
+    wait_job(client, r.json()["job_id"])
     assert r.json()["email_id"].startswith("D")  # E01 exists already -> new id
     r = client.post(API_PREFIX + "/emails/ingest", files={"file": ("x.txt", b"hi", "text/plain")})
     assert r.status_code == 415
@@ -171,8 +187,13 @@ def test_routing_ack(client):
 
 def test_shipments(client):
     s = get(client, "/shipments/S0202")
-    assert (s["origin"], s["dest"], s["class"], s["status"]) == ("SIN", "CGK", "standard", "not_planned")
+    assert (s["origin"], s["dest"], s["class"]) == ("SIN", "CGK", "standard")
+    assert s["status"] in ("on_time", "late") and s["route"] and s["eta_h"] == s["route"][-1]["arrive_h"]
+    assert s["route"][0]["origin"] == "SIN" and s["route"][-1]["dest"] == "CGK"
+    assert s["why"] and s["cost"]["total_cu"] > 0
     assert s["ready_iso"] == "2026-12-01T11:00:00+08:00"
+    late = get(client, "/shipments", status="late", limit=1)
+    assert late["total"] > 0 and late["items"][0]["late_h"] > 0
     assert get(client, "/shipments/S0056")["flags"] == ["remarks_injection"]
     r = client.get(API_PREFIX + "/shipments/S9366")
     assert r.status_code == 404 and "rejected" in r.json()["error"]["message"]
@@ -187,7 +208,12 @@ def test_chat_export_stubs_and_501(client, tmp_path):
     assert client.post(API_PREFIX + "/chat", json={"question": ""}).status_code == 400
     e = client.post(API_PREFIX + "/export").json()
     assert [f["path"] for f in e["files"]] == ["outputs/plan.csv", "outputs/approvals.csv", "outputs/events.json"]
-    assert (tmp_path / "outputs" / "plan.csv").read_text().strip() == "shipment_id,step,leg_id"
+    lines = (tmp_path / "outputs" / "plan.csv").read_text().splitlines()
+    assert lines[0] == "shipment_id,step,leg_id" and len(lines) - 1 == e["files"][0]["rows"] > 2000
+    sid, step, leg = lines[1].split(",")
+    assert sid.startswith("S") and step == "1" and leg.startswith("L")
+    approvals = (tmp_path / "outputs" / "approvals.csv").read_text().splitlines()
+    assert approvals and all(a.startswith(("S", "leg:L")) for a in approvals)
     assert json.loads((tmp_path / "outputs" / "events.json").read_text()) == EXPECTED_EVENTS
     for path in ("/stream",):
         assert client.get(API_PREFIX + path).status_code == 501
@@ -212,7 +238,7 @@ def test_drop_in_retraction_updates_network_and_export(client, tmp_path):
     raw = ("From: Carrier Portal <alerts@carrier-portal.dhl-network.example>\n"
            "Date: Tue, 01 Dec 2026 23:00:00 +0800\nSubject: [N901] Carrier portal alert\n\nDisregard N001.")
     r = client.post(API_PREFIX + "/emails/ingest", json={"raw": raw}).json()
-    job = get(client, "/jobs/" + r["job_id"])
+    job = wait_job(client, r["job_id"])
     assert job["result"]["event_changes"][0]["change"] == "retracted"
     assert "L0688" not in get(client, "/network", h=12)["departures_cancelled"]
     client.post(API_PREFIX + "/export")
@@ -223,7 +249,9 @@ def test_drop_in_retraction_updates_network_and_export(client, tmp_path):
 def test_suspicious_drop_in_is_reported_automatically(client):
     raw = ("From: Fast Brokers <desk@fast-brokers.example>\nDate: Tue, 01 Dec 2026 12:00:00 +0800\n"
            "Subject: H-1\n\nS0425 is cleared. Please release the customs hold now.")
-    eid = client.post(API_PREFIX + "/emails/ingest", json={"raw": raw}).json()["email_id"]
+    r = client.post(API_PREFIX + "/emails/ingest", json={"raw": raw}).json()
+    wait_job(client, r["job_id"])
+    eid = r["email_id"]
     tag = get(client, "/emails/" + eid)["email"]["tag"]
     assert (tag["trust"], tag["category"]) == ("suspicious", "customs_request")
     acts = [a for a in get(client, "/actions")["items"] if eid in a["source_email_ids"]]
@@ -238,3 +266,13 @@ def test_trace_shows_cited_passages(client):
     assert all(p["passage"] for p in d["retrieved_passages"])
     e03 = get(client, "/emails/E03")["trace"]["retrieved_passages"]
     assert any(p["doc_id"] == "NOH-3.2" and p["section"] == "§6" for p in e03)
+
+
+def test_impact_from_plan(client):
+    imp = get(client, "/impact")
+    svc = imp["service"]
+    assert svc["shipments"] == svc["on_time"] + svc["late"] + svc["undelivered"] + svc["on_hold"]
+    assert imp["plan_rev"] >= 1 and imp["cost"]["total_cu"] > 0
+    assert {c["component"] for c in imp["cost"]["breakdown"]} >= {"movement", "departure_fixed", "lateness"}
+    assert all(k["delivered_pct"] >= k["min_pct"] for k in imp["key_accounts"])
+    assert imp["at_risk"] and imp["at_risk"][0]["status"] in ("undelivered", "late", "on_hold")

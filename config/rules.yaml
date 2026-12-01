@@ -33,6 +33,7 @@ rules:
   hub.starts_per_hour:        { value: 30, unit: shipments/h, source: "NOH-3.2 §1", note: "Reduced hub: floor(value x remaining factor)" }
   connection.min_gap_h:       { value: 1, unit: h, source: "NOH-3.2 §2", note: "Plus delay_max_h of the arriving leg when flagged" }
   planner.max_legs:           { value: 4, unit: legs, source: "Team Handbook §5", note: "Our search limit: any number of legs is allowed, reference plans use at most 4" }
+  planner.repair_max_legs:    { value: 6, unit: legs, source: "Team Handbook §5", note: "Longer search only for shipments left without a route ('any number of legs is accepted')" }
 
   # ---------------------------------------------------------------- dangerous goods
   dg.road_ban_start_local_h:  { value: 22, unit: "h (MYT clock)", source: "NOH-3.2 §4", note: "Not 23:00 (FAQ-2025, 08a are outdated)" }
