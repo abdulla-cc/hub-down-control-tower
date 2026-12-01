@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('intake-precheck.mjs', import.meta.url), 'utf8')
+  .replace(/\r\n?/g, '\n')
 const classifier = source.replace(/\nexport \{ classifyEmail \}\s*$/, '').trimEnd()
 const adapter = [
   'const items = $input.all();',
