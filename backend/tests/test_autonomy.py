@@ -40,11 +40,11 @@ def test_uncertain_notice_drops_to_l1(policy):
 
 
 def test_customer_message_goes_to_account_manager_without_invented_ext(policy):
-    d = policy.resolve_type("customer_message", account="A02")
+    d = policy.resolve_type("customer_message", about="key_account", account="A02")
     assert d.approver.name == "Lina Hashim" and d.approver.ext is None  # ESC-2026 lists none
     assert d.fallback.name == "Aisha Rahman" and d.fallback_after_min == 20
     with pytest.raises(AutonomyError):
-        policy.resolve_type("customer_message", account="A40")  # not a key account
+        policy.resolve_type("customer_message", about="key_account", account="A40")  # not a key account
 
 
 def test_never_actions_are_blocked(policy):
@@ -65,3 +65,10 @@ def test_bad_policy_rejected(rules, tmp_path: Path):
     p.write_text("actions:\n  x: { level: L2, approver: santa }\naction_types: {}\n", encoding="utf-8")
     with pytest.raises(AutonomyError, match="unknown person"):
         load_autonomy(rules, p)
+
+
+def test_other_customers_and_undelivered(policy):
+    d = policy.resolve_type("customer_message", about="other")
+    assert d.level == "L2" and d.approver.name == "Aisha Rahman"
+    u = policy.resolve_type("hold", about="undelivered")
+    assert u.policy_key == "leave_priority_undelivered" and u.level == "L1"

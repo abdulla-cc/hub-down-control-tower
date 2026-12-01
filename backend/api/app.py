@@ -260,7 +260,8 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
                 shipment: str | None = None, limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)):
         items = [a for a in state.actions.values()
                  if (not state_ or a.state in state_) and (not type or a.type in type)
-                 and (not account or a.route_to.name == rules.get("contacts.account_managers").get(account))
+                 and (not account or any(state.network.shipments[x].account == account for x in a.shipment_ids
+                                         if x in state.network.shipments))
                  and (not shipment or shipment in a.shipment_ids)]
         return m.ActionList(total=len(items), items=items[offset:offset + limit], budget=state.budget())
 

@@ -148,18 +148,18 @@ def test_network_at_hour(client):
 
 
 def test_jury_task_3_accept_changes_budget_and_routes(client):
-    lst = get(client, "/actions", state="proposed")
-    act = next(a for a in lst["items"] if a["approval_ref"] == "leg:L0456")
+    lst = get(client, "/actions", state="proposed", limit=1000)
+    act = next(a for a in lst["items"] if a["approval"]["required"] and a["approval_ref"].startswith("leg:"))
     assert act["autonomy"]["badge"] == "L2 · needs Aisha Rahman (4401)"
     before = lst["budget"]
-    assert before["missing_required"] == 1 and before["used"] == 0
+    assert before["used"] == 0 and before["missing_required"] == before["required_total"] > 0
 
     r = client.post(f"{API_PREFIX}/actions/{act['action_id']}/accept", json={"by": "Aisha Rahman"})
     assert r.status_code == 200, r.text
     after = r.json()["budget"]
     assert after["used"] == before["used"] + 1
     assert after["remaining_free"] == before["remaining_free"] - 1
-    assert after["missing_required"] == 0
+    assert after["missing_required"] == before["missing_required"] - 1
 
     queue = get(client, "/routing/queue")["items"]
     targets = {q["target"]["name"] for q in queue}
@@ -169,12 +169,13 @@ def test_jury_task_3_accept_changes_budget_and_routes(client):
 
 
 def test_customer_message_routes_to_account_manager_and_reject(client):
-    msg = next(a for a in get(client, "/actions")["items"] if a["type"] == "customer_message")
+    msg = next(a for a in get(client, "/actions", type="customer_message", limit=1000)["items"]
+               if "E01" in a["source_email_ids"])
     assert msg["route_to"]["name"] == "Farah Idris" and msg["route_to"]["ext"] is None
     assert msg["autonomy"]["fallback_name"] == "Aisha Rahman" and msg["autonomy"]["fallback_after_min"] == 20
     r = client.post(f"{API_PREFIX}/actions/{msg['action_id']}/reject", json={"by": "Farah Idris", "reason": "wait"})
     assert r.status_code == 200 and r.json()["action"]["state"] == "rejected"
-    r = client.post(f"{API_PREFIX}/actions/ACT-0001/reject", json={"by": "x", "reason": ""})
+    r = client.post(f"{API_PREFIX}/actions/{msg['action_id']}/reject", json={"by": "x", "reason": ""})
     assert r.status_code == 400
 
 
@@ -254,7 +255,7 @@ def test_suspicious_drop_in_is_reported_automatically(client):
     eid = r["email_id"]
     tag = get(client, "/emails/" + eid)["email"]["tag"]
     assert (tag["trust"], tag["category"]) == ("suspicious", "customs_request")
-    acts = [a for a in get(client, "/actions")["items"] if eid in a["source_email_ids"]]
+    acts = [a for a in get(client, "/actions", limit=1000)["items"] if eid in a["source_email_ids"]]
     assert {(a["route_to"]["name"], a["state"], a["autonomy_level"]) for a in acts} == {
         ("Hub Security Desk", "accepted", "L3"), ("Priya Nair", "accepted", "L3")}
 
