@@ -119,7 +119,7 @@ export default function App() {
   const [decisions, setDecisions] = useState(() => service.readDecisions());
   const [toast, setToast] = useState('');
   const policy = service.getPolicy(hour, decisions);
-  const messages = questions.flatMap((item) => [{ id: `${item.id}-user`, role: 'user', text: item.text }, { id: `${item.id}-answer`, role: 'assistant', ...service.getAnswer(item.text, policy) }]);
+  const messages = questions.flatMap((item) => [{ id: `${item.id}-user`, role: 'user', text: item.text }, { id: `${item.id}-answer`, role: 'assistant', ...item.answer }]);
   useEffect(() => { service.saveDecisions(decisions); }, [decisions]);
   useEffect(() => {
     if (!playing) return undefined;
@@ -136,7 +136,7 @@ export default function App() {
   useEffect(() => { if (networkHour >= 96 && networkPlaying) setNetworkPlaying(false); }, [networkHour, networkPlaying]);
   useEffect(() => { if (!toast) return undefined; const timer = setTimeout(() => setToast(''), 4500); return () => clearTimeout(timer); }, [toast]);
   const openEmail = (id) => { setSelectedId(id); setTab(1); window.scrollTo({ top: 0, behavior: 'smooth' }); };
-  const sendQuestion = (question) => setQuestions((current) => [...current, { id: crypto.randomUUID(), text: question }]);
+  const sendQuestion = (question) => setQuestions((current) => [...current, { id: crypto.randomUUID(), text: question, answer: service.getAnswer(question, policy) }]);
   const processEmails = (queue) => { const next = queue.map((item, index) => service.stageRawEmail(item, emails.length + index)); setEmails((old) => [...old, ...next]); if (next.length) setHour(Math.max(hour, ...next.map((email) => email.hour))); setTab(0); setToast(`${next.length} raw ${next.length === 1 ? 'email' : 'emails'} staged locally. No classification or replanning ran.`); };
   return <div className="app"><header className="app-header"><div className="brand"><span className="brand-slash" /><strong>Control Tower</strong></div><nav aria-label="Main navigation">{TABS.map((name, index) => <button key={name} className={tab === index ? 'current' : ''} onClick={() => setTab(index)}>{name}</button>)}</nav><div className="header-hour">Hour {Math.floor(tab === 2 ? networkHour : hour)} · {formatHour(tab === 2 ? networkHour : hour)}</div><button className="button red export-button" disabled title="A validated backend plan, approvals, and events are required before export">Export plan</button></header>
     <main className="page-content">{tab === 0 && <Inbox emails={emails} hour={hour} setHour={setHour} playing={playing} setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} onOpenEmail={openEmail} onAdd={() => setAddOpen(true)} policy={policy} />}{tab === 1 && <Processing emails={emails} selectedId={selectedId} setSelectedId={setSelectedId} onSource={setSource} decisions={decisions} />}{tab === 2 && <NetworkMap hour={networkHour} setHour={setNetworkHour} playing={networkPlaying} setPlaying={setNetworkPlaying} onEmail={openEmail} />}{tab === 3 && <ActionsPage onSource={setSource} hour={hour} decisions={decisions} setDecisions={setDecisions} policy={policy} />}{tab === 4 && <AskTower messages={messages} onSend={sendQuestion} onSource={setSource} policy={policy} />}</main>

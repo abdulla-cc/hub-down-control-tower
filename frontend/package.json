@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0 --open",
     "build": "vite build",
-    "test": "node tests/ui.test.mjs",
+    "test": "node tests/ui.test.mjs && node tests/live-actions.test.mjs",
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {

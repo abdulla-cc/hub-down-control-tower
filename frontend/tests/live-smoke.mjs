@@ -1,0 +1,60 @@
+// Opt-in smoke check against a locally running backend. Does not mutate backend state.
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { createServer } from 'vite';
+
+const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost:5173/' });
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+dom.window.scrollTo = () => {};
+const React = await import('react');
+const { createRoot } = await import('react-dom/client');
+const vite = await createServer({ configFile: false, server: { middlewareMode: true }, appType: 'custom', optimizeDeps: { noDiscovery: true } });
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+try {
+  const { default: LiveApp } = await vite.ssrLoadModule('/src/LiveApp.jsx');
+  const { chatAnswerForView, createLiveNetworkProvider } = await vite.ssrLoadModule('/src/services/liveViewData.js');
+  const guarded = chatAnswerForView('Which documents are outdated?', { answer: 'Unrelated claim', citations: [{ doc_id: 'NOH-3.2', section: '§10', passage: 'Key accounts have a delivery target.' }] });
+  assert.equal(guarded.citations.length, 0, 'Unrelated version citation must not be displayed');
+  const base = 'http://localhost:8000/api/v1';
+  const [events, h14, h22] = await Promise.all([
+    fetch(`${base}/events`).then((response) => response.json()),
+    fetch(`${base}/network?h=14`).then((response) => response.json()),
+    fetch(`${base}/network?h=22`).then((response) => response.json()),
+  ]);
+  const at14 = createLiveNetworkProvider(h14, events.items);
+  const at22 = createLiveNetworkProvider(h22, events.items);
+  assert.equal(at14.hubEventsAt('JKT', 14).length, 0, 'N027 must retract N007');
+  assert.ok(at22.laneEventsAt({ origin: 'CEB', dest: 'TPE', mode: 'air' }, 22).some((event) => event.source === 'N012'));
+  const root = createRoot(document.getElementById('root'));
+  React.act(() => root.render(React.createElement(LiveApp)));
+  await React.act(async () => { await wait(3000); });
+  assert.match(document.body.textContent, /connected service/i);
+  const labels = ['Live inbox', 'How it was processed', 'Network & impact', 'Actions', 'Ask the Tower'];
+  for (const label of labels) {
+    const button = [...document.querySelectorAll('nav button')].find((item) => item.textContent === label);
+    assert.ok(button, `Missing tab ${label}`);
+    React.act(() => button.click());
+    await React.act(async () => { await wait(300); });
+    assert.ok(document.querySelector('main.page-content h1'), `Missing heading on ${label}`);
+    if (label !== 'Ask the Tower') assert.ok(document.querySelector('button[aria-label="Open Ask the Tower"] img'), `Missing chat icon on ${label}`);
+    else assert.ok(document.querySelector('h1.icon-heading img'), 'Missing Ask the Tower icon');
+    if (label === 'Network & impact') {
+      const hub = document.querySelector('[aria-label="Select Jakarta Halim hub"]');
+      assert.ok(hub);
+      React.act(() => hub.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })));
+      assert.match(document.querySelector('.geo-detail-card').textContent, /Jakarta Halim/);
+      const allRoutes = [...document.querySelectorAll('button')].find((item) => item.textContent === 'All routes');
+      React.act(() => allRoutes.click());
+      assert.ok(document.querySelectorAll('.geo-lane').length > 0);
+      const hour22 = [...document.querySelectorAll('button')].find((item) => item.getAttribute('aria-label') === 'Jump to hour 22');
+      React.act(() => hour22.click());
+      await React.act(async () => { await wait(500); });
+      assert.match(document.querySelector('.geo-time-value').textContent, /Hour 22/);
+    }
+    console.log(`${label}: rendered`);
+  }
+  React.act(() => root.unmount());
+} finally { await vite.close(); dom.window.close(); }
