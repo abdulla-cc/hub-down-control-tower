@@ -1,18 +1,34 @@
-// Backend contract v0.1. Both the browser and the offline checks use this module.
-export async function readQueue(api, state) {
-  const drafts = new Map()
-  for (let offset = 0; ; offset += 100) {
-    const page = await api('/routing/queue?state=' + state + '&limit=100&offset=' + offset)
-    const previousSize = drafts.size
-    for (const item of page.items) drafts.set(item.routing_id, item)
-    if (page.items.length < 100 || drafts.size === previousSize || offset + page.items.length >= page.total) break
+// Backend interface contract: ../docs/INTERFACE_CONTRACT.md
+export async function requestBackend(path, { method = 'GET', json, body, signal } = {}) {
+  const response = await fetch('/api' + path, {
+    method, signal, headers: json === undefined ? {} : { 'content-type': 'application/json' },
+    body: json === undefined ? body : JSON.stringify(json)
+  })
+  const raw = (await response.text()).trim()
+  const fail = message => Object.assign(Error('HTTP ' + response.status + (message ? ' · ' + message : '')), {
+    status: response.status
+  })
+  if (!raw) {
+    if (!response.ok) throw fail()
+    return null
   }
-  return [...drafts.values()].filter(item => item.state === state)
+  let data
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    throw fail(response.ok ? 'Invalid JSON from the backend.' : raw)
+  }
+  if (!response.ok) throw fail(data?.error?.message || data?.detail || raw)
+  return data
+}
+
+export async function readQueue(api, state) {
+  const { items } = await api('/routing/queue?state=' + encodeURIComponent(state))
+  return items.filter(item => item.state === state)
 }
 
 export async function refreshOutbox(api) {
   const errors = []
-  // Fetch the pending snapshot before acknowledging anything, since ACKs change paging.
   for (const item of await readQueue(api, 'pending')) {
     if (!item.accepted_by || !item.target?.name || !item.routing_id || !item.draft_message) {
       errors.push('Incomplete routing item: ' + (item.routing_id || 'unknown'))
@@ -37,23 +53,46 @@ export async function uploadRelease(api, file) {
   const body = new FormData()
   body.append('file', file)
   const response = await api('/releases', { method: 'POST', body })
-  if (!response.job_id) throw Error('Release response has no job ID.')
+  if (!response?.job_id) throw Error('Release response has no job ID.')
   return response.job_id
 }
 
-export async function watchJob(api, id, onUpdate, wait = ms => new Promise(r => setTimeout(r, ms))) {
-  while (true) {
-    let job
-    try {
-      job = await api('/jobs/' + encodeURIComponent(id))
-    } catch (error) {
-      if (error.status && error.status < 500 && error.status !== 429) throw error
-      onUpdate({ state: 'reconnecting', detail: error.message })
-      await wait(1500)
-      continue
+export async function watchJob(api, id, onUpdate, timeoutMs = 10 * 60 * 1000) {
+  const controller = new AbortController()
+  const { signal } = controller
+  let timer
+  let pollTimer
+  const wait = ms => new Promise(resolve => { pollTimer = setTimeout(resolve, ms) })
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = Error(id + ' · Job polling timed out. Check the job in Control Tower before uploading again.')
+      reject(error)
+      controller.abort(error)
+    }, timeoutMs)
+  })
+  async function poll() {
+    while (true) {
+      signal.throwIfAborted()
+      let job
+      try {
+        job = await api('/jobs/' + encodeURIComponent(id), { signal })
+      } catch (error) {
+        signal.throwIfAborted()
+        if (error.status && error.status < 500 && error.status !== 429) throw error
+        onUpdate({ state: 'reconnecting', detail: error.message })
+        await wait(1500)
+        continue
+      }
+      signal.throwIfAborted()
+      onUpdate(job)
+      if (job.state === 'done' || job.state === 'failed') return job
+      await wait(500)
     }
-    onUpdate(job)
-    if (job.state === 'done' || job.state === 'failed') return job
-    await wait(500)
+  }
+  try {
+    return await Promise.race([poll(), deadline])
+  } finally {
+    clearTimeout(timer)
+    clearTimeout(pollTimer)
   }
 }

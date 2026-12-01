@@ -6,17 +6,19 @@ export function demoApi() {
     citations: [{ doc_id: 'NOH-3.2', section: '§8' }] }
   const seen = new Set()
   const jobs = new Map()
+  let rev = 1
   function fail(message, status) { throw Object.assign(Error(message), {status}) }
   return async (path, options = {}) => {
     if (path.startsWith('/routing/queue?')) {
       const match = path.match(/[?&]state=([^&]+)/)
       const items = match?.[1] === item.state ? [{ ...item }] : []
-      return { items, total: items.length }
+      return { rev, items }
     }
     if (path === '/routing/RT-DEMO-1/ack' && options.method === 'POST') {
       if (item.state === 'handed_over') fail('Draft already handed over.', 409)
       if (options.json?.state !== 'handed_over' || options.json?.channel !== 'local_outbox') fail('Unexpected handover.', 422)
       item.state = 'handed_over'
+      rev += 1
       return { ...item }
     }
     if (path === '/releases' && options.method === 'POST') {
