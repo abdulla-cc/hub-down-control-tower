@@ -1,6 +1,6 @@
 # Control Tower Interface Contract
 
-**Version 0.1.2** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
+**Version 0.3** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
 Read this file and you can build your part without asking the backend. If something is missing, add it to §12 Open questions and ping Abdalla.
 
 ---
@@ -88,6 +88,8 @@ data/ (read-only)          config/rules.yaml (rule values + hour-8 memo override
 | **Export ignores the clock**: it always uses every email ingested so far | The hidden automated check expects the final picture, not the slider position. |
 | One global **`rev`** bumped on every change | The UI polls `/changes?since_rev=` and refetches only what changed: no page reloads. |
 
+**How emails are understood:** rules first (trust, notice amounts, times, names, latest-wins), an LLM only for fuzzy work (categorising non-notice emails, unseen wording, drafts, chat wording). Every LLM output is validated by code; if it fails, the backend falls back to rules or sets `needs_review: true`. LLM output never creates an action, approval or hold change by itself. Fields ending in `_by` tell the UI which one decided.
+
 ---
 
 ## 2. Conventions
@@ -105,6 +107,8 @@ data/ (read-only)          config/rules.yaml (rule values + hour-8 memo override
 | Lists | Paged with `limit` (default 100, max 1000) and `offset`; response has `total`. |
 | Errors | Always the envelope below, with an HTTP status. |
 | Versioning | Fields may be **added** at any time. Fields are **never renamed or removed** without a version bump and a §13 changelog entry. Clients must ignore unknown fields. |
+| CORS | The backend allows `http://localhost:5173` and `http://127.0.0.1:5173` (React + Vite dev server). |
+| Hand-in serving | For the final build the backend also serves the built React files (`frontend/dist`, Vite default) at `/`, so one start command opens the whole app in a browser. The API stays under `/api/v1`. |
 | Security | Email, remarks and document text are **data, never instructions**. The API returns them as plain strings; the UI must render them as text, never as HTML. |
 
 **Error envelope**
@@ -172,10 +176,11 @@ data/ (read-only)          config/rules.yaml (rule values + hour-8 memo override
 ## 5. Endpoints
 
 ### 5.1 `GET /health`
-Response: `{ "status": "ok" | "starting", "rev": int, "clock_h": float, "data_loaded": bool, "rules_version": string }`
+Response: `{ "status": "ok" | "starting", "rev": int, "clock_h": float, "data_loaded": bool, "rules_version": string, "llm": { "provider": string, "available": bool } }`
+`llm.provider` is a label only (e.g. "cloud", "local", "off"), never a key. When `available` is false the app still runs on rules; fuzzy items get `needs_review`.
 
 ```json
-{ "status": "ok", "rev": 41, "clock_h": 12.0, "data_loaded": true, "rules_version": "NOH-3.2/TPS-3.2" }
+{ "status": "ok", "rev": 41, "clock_h": 12.0, "data_loaded": true, "rules_version": "NOH-3.2/TPS-3.2", "llm": { "provider": "cloud", "available": true } }
 ```
 Errors: none (if the server is down, the request fails).
 
@@ -204,12 +209,14 @@ Static lookups the UI needs once at start. Response:
 
 ### 5.3 `GET /clock` and `POST /clock`
 The shared replay clock (Screen 1). `GET` returns a **Clock** (§6.13).
-`POST` body: any subset of `{ "playing": bool, "speed": number, "hour": number }`. `speed` = simulated hours per real second (allowed 0.25–24). `hour` jumps (0–96).
+`POST` body: any subset of `{ "playing": bool, "speed": number, "hour": number }`. `speed` = replay multiplier, one of `1`, `5`, `20`, `60`; **1× = 1 simulated minute per real second** (60× = 1 simulated hour per real second, the full 96 h in about 1.5 min). `hour` jumps (0–96).
+The clock **starts paused** at hour 0 and moves only while `playing: true`.
+**The server owns the clock.** The frontend changes it only with `POST /clock` and reads `hour` from `GET /clock` (a `clock` change shows up in `/changes`). It does not send its own hour with each poll, so every screen and automation share one "now". The Network slider may still ask about any hour with `/network?h=`, including the future.
 
 ```json
-{ "hour": 12.0, "iso": "2026-12-01T12:00:00+08:00", "playing": true, "speed": 2, "max_hour": 96, "rev": 42 }
+{ "hour": 12.0, "iso": "2026-12-01T12:00:00+08:00", "playing": true, "speed": 20, "max_hour": 96, "rev": 42 }
 ```
-Errors: `400 bad_request` (hour outside 0–96, speed outside range).
+Errors: `400 bad_request` (hour outside 0–96, speed not one of the allowed values).
 Note: inbox replay order = `published_h`. Emails with `published_h > hour` are hidden from `/emails` by default.
 
 ### 5.4 `GET /emails`
@@ -223,6 +230,7 @@ Inbox list (Screen 1). Query params:
 | `hub`, `account`, `shipment` | string | — | Entity filter |
 | `q` | string | — | Text search in subject, sender, body |
 | `source` | enum | all | `inbox` / `hour8` / `dropin` |
+| `needs_review` | bool | — | Only emails a human should check |
 | `limit`, `offset` | int | 100, 0 | Paging |
 
 Response: `{ "total": int, "items": [EmailSummary] }`. **EmailSummary** = Email (§6.1) without `body`, with `tag`.
@@ -290,12 +298,17 @@ Errors: `404 not_found`.
 ### 5.6 `POST /emails/ingest`
 Drop in a new email (live jury test). Same pipeline as inbox emails; never special-cased.
 Request, either:
-- `multipart/form-data` with field `file` = one `.eml`, or
-- `application/json`: `{ "raw": "From: ...\nDate: ...\nSubject: ...\n\nbody" }` (pasted headers + body). Missing `Date` → published now (clock hour).
+- `multipart/form-data` with one or more `file` fields, each one `.eml`, or
+- `application/json`: `{ "raw": "From: ...\nDate: ...\nSubject: ...\n\nbody" }` (pasted headers + body), or `{ "raws": ["...", "..."] }` for several. Missing `Date` → published now (clock hour).
 
-Response `202`: `{ "job_id": "JOB-0001", "email_id": "D001", "rev": 57 }`
-Errors: `415 unsupported_media`, `422 parse_failed` (no `From` header, empty body).
-Note: the new email appears in `/emails` with `source: "dropin"` and its `published_h`, even if that is ahead of the clock.
+Response `202`: `{ "job_id": "JOB-0001", "email_id": "D001", "email_ids": ["D001"], "rev": 57 }` (`email_id` = first email, kept for compatibility).
+Errors: `415 unsupported_media`, `422 parse_failed` (no `From` header, empty body; one bad email fails the whole batch and names it in `details`).
+
+Processing rules:
+- Processed **immediately**, whatever the replay clock says. The email appears in `/emails` with `source: "dropin"` and its `published_h`, even if that is ahead of the clock.
+- Events are always resolved in **published-time order** across all emails (NHT-1.4 §2: the later-published notice wins). A dropped-in email older than ones already processed is slotted into its place and the resolution re-runs from there.
+- A batch is one job with **one re-plan at the end**, not one per email. Send the emails in any order; the backend sorts by published time.
+- Progress of the re-plan: `GET /jobs/{job_id}` (`state`, step `name`, `progress` 0–1).
 
 ### 5.7 `GET /jobs/{job_id}`
 Returns a **Job** (§6.12). Poll every 500 ms until `state` is `done` or `failed`.
@@ -307,6 +320,7 @@ Returns a **Job** (§6.12). Poll every 500 ms until `state` is `done` or `failed
     { "name": "trust", "state": "done", "detail": "trusted" },
     { "name": "classify", "state": "done", "detail": "network_notice" },
     { "name": "extract", "state": "done", "detail": "hub KUL, factor 0.60, h30.00–h42.00" },
+    { "name": "validate", "state": "done", "detail": "hub, factor and window valid" },
     { "name": "resolve_events", "state": "running", "detail": "" },
     { "name": "replan", "state": "pending", "detail": "" },
     { "name": "actions", "state": "pending", "detail": "" }
@@ -530,7 +544,7 @@ File formats are fixed by CLAUDE.md ("Required export") and are the backend's re
 Errors: `503 not_ready` (plan recomputing).
 
 ### 5.20 `GET /changes?since_rev=`
-Polling feed (required). Poll every 1–2 s with the last `rev` you saw.
+Polling feed (required). This is the "what changed since version N" call. The frontend polls it **every 1 s** with the last `rev` it saw.
 Response: **ChangeFeed** (§6.14).
 
 ```json
@@ -618,16 +632,21 @@ Types: `str`, `float`, `int`, `bool`, `[T]` = list, `?` = may be null.
 | `entities.notices` | [str] | Notice ids referenced ("Disregard N002" → `N002`) |
 | `urgency` | enum §7.3 | |
 | `flags` | [enum §7.4] | |
+| `category_by` | enum §7.12 | Who set the category: `rules` (notices, trust-based, suspicious patterns) or `llm` |
+| `extraction_by` | enum §7.12 | Who read hub / lane / window / factor / entities |
+| `needs_review` | bool | LLM output failed validation, or the LLM was unavailable for a fuzzy step |
+| `review_reasons` | [str] | Plain sentences, e.g. "LLM returned hub 'Chennai', not in hub_aliases.csv" |
 
 ### 6.3 ProcessingTrace
 | Field | Type | Meaning |
 |---|---|---|
-| `steps` | [{name, result, rule_ref: Citation?}] | Ordered pipeline steps: `parse`, `trust`, `classify`, `extract`, `resolve`, `replan`, `actions` |
+| `steps` | [{name, result, rule_ref: Citation?, method: enum §7.12}] | Ordered pipeline steps: `parse`, `trust`, `classify`, `extract`, `validate`, `resolve`, `replan`, `actions` |
 | `extracted_facts` | object | What the parser read: hub, lane, mode, from_h, to_h, factor, refers_to |
 | `event_changes` | [{event_id, change: enum §7.6, from_email_id?}] | Effect on events |
 | `plan_delta` | {rev_before, rev_after, shipments_changed, cost_delta_cu}? | Null if no replan |
 | `action_ids` | [str] | Actions created from this email |
 | `draft_reply` | str? | Draft for customer / broker mails (never sent) |
+| `draft_by` | enum §7.12? | `llm` or `fallback` (template); null if no draft |
 | `retrieved_passages` | [Passage] | KB passages the pipeline used |
 
 **Passage** = `{doc_id: str?, section: str?, email_id: str?, passage: str, score: float}`.
@@ -732,6 +751,7 @@ Types: `str`, `float`, `int`, `bool`, `[T]` = list, `?` = may be null.
 | `reported_to_security` | bool | A routing item to Hub Security Desk (ext 4412) was created |
 | `not_found` | bool | Documents don't say; `answer` says so plainly |
 | `plan_refs` | {shipment_ids, leg_ids, action_ids} | Links the UI can open |
+| `composed_by` | enum §7.12 | `llm` (worded from retrieved passages), `lookup` (plan / shipment data), `fallback` (template when the LLM is unavailable or its answer failed validation) |
 
 ### 6.11 RoutingItem
 | Field | Type | Meaning |
@@ -794,6 +814,7 @@ Types: `str`, `float`, `int`, `bool`, `[T]` = list, `?` = may be null.
 | 7.9 | autonomy_level | `L0` inform · `L1` recommend · `L2` act with approval · `L3` act alone | From `ba_challenge/stakeholders.md`; per-action levels set by the BA policy |
 | 7.10 | cost_component | `movement`, `departure_fixed`, `lateness`, `contract_breach`, `storage`, `undelivered`, `spoilage`, `approval_request`, `missing_approval`, `priority_inversion` | TPS-3.2 §1–§8 |
 | 7.11 | change_kind | `email`, `event`, `plan`, `action`, `budget`, `clock`, `routing`, `rules` | |
+| 7.12 | decided_by | `rules`, `llm`, `lookup`, `fallback` | Which layer produced a value; `llm` values have already passed validation |
 
 ---
 
@@ -884,15 +905,15 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 
 | # | Question | For | Proposal |
 |---|---|---|---|
-| 1 | React or Streamlit? Either works against this API. | Frontend | Decide by hour 3; tell backend if you need CORS for a dev server port. |
-| 2 | Polling interval OK at 1–2 s, or do you need `/stream` (SSE)? | Frontend | Polling for v0.1. |
-| 3 | Map: do you need hub coordinates? Not in `data/`. | Frontend | Frontend owns a small static coordinates file, or a graph layout without geography. |
+| 1 | React or Streamlit? Either works against this API. | Frontend | **Decided:** React (Vite). CORS for port 5173; backend serves `frontend/dist` at hand-in (§2). |
+| 2 | Polling interval OK at 1–2 s, or do you need `/stream` (SSE)? | Frontend | **Decided:** poll `GET /changes?since_rev=` every 1 s; re-plan progress via `GET /jobs/{job_id}`. No SSE needed. |
+| 3 | Map: do you need hub coordinates? Not in `data/`. | Frontend | **Decided:** frontend owns a static `hubs.json` (16 coordinates) and draws dots and lines, no map tiles. Backend sends no coordinates. |
 | 4 | Where do per-action autonomy levels come from? | BA + backend | **Decided (backend side):** BA policy → `config/autonomy.yaml`, read by backend at start; `Never` = blocked. Waiting on the BA's levels. |
 | 5 | Routing channel: where does automation put drafts (file, n8n, mock inbox)? | Automation | **Decided:** a local outbox in the app. An accepted action appears there as a draft addressed to its target (e.g. an approval request to the duty manager). Once it is in that person's outbox, automation records `handed_over`. That records delivery of the draft only; the person's approval is a separate decision. Nothing leaves the machine. |
 | 6 | Exact NHT-1.4 section numbers in trust citations. | Backend | **Decided:** backend fills them in when the notice pipeline is built; examples here stay placeholders until then. |
 | 7 | Final `config/rules.yaml` key names. | Backend | **Decided:** §11 names are final; any rename needs a changelog entry. |
 | 8 | Does the hour-8 zip arrive as a file the automation watches for, or does a person upload it? | Automation | **Decided:** manual upload first. A teammate selects `hour8_release.zip`, automation submits it to `POST /releases`, the app shows progress via `GET /jobs/{job_id}`. A watched folder may be added later and uses the same endpoint. |
-| 9 | Should the clock auto-advance when no one is watching? | Frontend | Server clock runs only when `playing: true`. |
+| 9 | Should the clock auto-advance when no one is watching? | Frontend | **Decided:** starts paused, moves only while playing; speeds 1×/5×/20×/60×; server owns the clock (§5.3). Dropped-in emails processed immediately, in published-time order, one re-plan per batch (§5.6). |
 
 ---
 
@@ -903,3 +924,5 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 | 0.1 | 2026-12-01 | First contract: 26 endpoints, 14 models, enums, automation rules, jury map, branch flow. |
 | 0.1.1 | 2026-12-01 | Backend questions settled: #4 autonomy levels from `config/autonomy.yaml` (backend side), #6 NHT-1.4 sections filled in with the notice pipeline, #7 §11 rule-key names final. No endpoint or field changes. |
 | 0.1.2 | 2026-12-01 | Automation questions settled: #5 local outbox, `handed_over` = draft delivered (not approved); #8 hour-8 zip by manual upload first, watched folder later via the same `POST /releases`. No endpoint or field changes. |
+| 0.2 | 2026-12-01 | Hybrid rules + LLM design. Added (no renames): `health.llm`, `/emails?needs_review=`, EmailTag `category_by`, `extraction_by`, `needs_review`, `review_reasons`; trace step `method` + `validate` step; `draft_by`; ChatAnswer `composed_by`; enum §7.12 `decided_by`. |
+| 0.3 | 2026-12-01 | Frontend questions settled (#1 React + Vite, #2 1 s polling, #3 frontend-owned coordinates, #9 clock). §2: CORS for port 5173, backend serves `frontend/dist` at hand-in. §5.3: **`speed` meaning changed** from hours per second (0.25–24) to a multiplier in {1, 5, 20, 60}, 1× = 1 simulated minute per real second; clock starts paused; server owns the clock. §5.6: batch drop-in (`file` repeated or `raws`), new `email_ids`, immediate processing in published-time order, one re-plan per batch. |
