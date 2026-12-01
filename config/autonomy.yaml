@@ -82,13 +82,22 @@ actions:
     level: L3
     why: "CCS-2.0 §4: tell the duty manager immediately. Internal alert."
 
+  other_customer_message:
+    level: L2
+    approver: duty_manager
+    why: "NOT IN THE BA TABLE (backend default, BA to confirm): #8 covers key-account customers only; other customers get the same control with the duty manager approving. Never sent automatically."
+
 # Contract action types (docs/INTERFACE_CONTRACT.md §7.8) -> policy entry above.
-# An escalation picks its entry by what it is about.
+# A type with a mapping picks its entry by what the action is about.
 action_types:
   reroute: publish_plan
-  hold: publish_plan
+  hold:
+    plan: publish_plan
+    undelivered: leave_priority_undelivered
   approval_request: request_approval
-  customer_message: customer_status_message
+  customer_message:
+    key_account: customer_status_message
+    other: other_customer_message
   escalation:
     security: report_suspicious
     medical: medical_delay_alert

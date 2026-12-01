@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, ClassVar
 
 from backend.api import models as m
-from backend.api.stubs import STUB_ACTIONS
+from backend.actions import ActionSpec, build_actions
 from backend.autonomy import AutonomyPolicy, Decision
 from backend.emails import EmailParseError, RawEmail, load_inbox, parse_eml
 from backend.events import Event, export_events
@@ -37,7 +37,7 @@ ALLOWED_SPEEDS = (1, 5, 20, 60)
 FEED_LIMIT = 1000
 
 PLACEHOLDER_ENDPOINTS = [
-    "GET /actions (2 examples; real actions from the plan in Phase 5)", "POST /chat (Phase 7)",
+    "POST /chat (Phase 7)",
     "POST /releases (501, Phase 6)", "GET /stream (501, optional)",
 ]
 
@@ -91,12 +91,12 @@ class AppState:
         self.actions: dict[str, m.Action] = {}
         self._dropin_n = self._job_n = self._routing_n = 0
         self._action_n = 0
-        self._escalated: set[tuple[str, str]] = set()
+        self._ids: dict[str, str] = {}  # action key -> action id, stable across re-plans
+        self._decisions: dict[str, dict] = {}  # action key -> decision (survives every re-plan)
+        self._raised: dict[str, ActionSpec] = {}  # approval requests raised on accept
         self._rerun()
         self._replan()
-        for spec in STUB_ACTIONS:
-            self._add_action(spec)
-        self._auto_escalate()
+        self._rebuild_actions()
         return self.bump("rules", [])
 
     # ------------------------------------------------------------------ pipeline (Phase 3a)
@@ -110,11 +110,7 @@ class AppState:
 
     _PLAN_CACHE: ClassVar[dict[tuple, Plan]] = {}  # same network + rules + events -> same plan (pure planner)
 
-    def _replan(self) -> float:
-        """Phase 4: plan every shipment over the live events. Returns seconds taken.
-        A drop-in that changes no event (a customer question, a rumour) reuses the plan."""
-        t = time.perf_counter()
-        events = self.result.resolution.events
+    def _plan_for(self, events: list[Event]) -> Plan:
         key = (self._net_key, self.rules.version, tuple(sorted(
             (e.kind, e.hub, e.origin, e.dest, e.mode, round(e.from_h, 4), round(e.to_h, 4), e.factor)
             for e in events if e.live)))
@@ -124,11 +120,23 @@ class AppState:
             if len(self._PLAN_CACHE) > 8:
                 self._PLAN_CACHE.clear()
             self._PLAN_CACHE[key] = plan
+        return plan
+
+    def _replan(self) -> float:
+        """Phase 4: plan every shipment over the live events. Returns seconds taken.
+        A drop-in that changes no event (a customer question, a rumour) reuses the plan."""
+        t = time.perf_counter()
+        plan = self._plan_for(self.result.resolution.events)
         with self.lock:
             self.plan: Plan = plan  # swapped in one step: readers see the old or the new plan
             self.plan_rev += 1
             self.bump("plan", [])
         return time.perf_counter() - t
+
+    @property
+    def plan_before(self) -> Plan:
+        """The plan with no disruption at all: what 'rerouted' is measured against."""
+        return self._plan_for([])
 
     def route(self, shipment_id: str) -> Route:
         return self.plan.routes[shipment_id]
@@ -153,38 +161,6 @@ class AppState:
 
     def events_json(self) -> dict:
         return export_events(self.result.resolution.events)
-
-    def _auto_escalate(self) -> None:
-        """Suspicious mail → Hub Security Desk; hold-release requests → also the customs
-        liaison. Both are L3 in the BA policy, so they are accepted and routed at once."""
-        for eid, p in self.result.processed.items():
-            if p.trust.trust != "suspicious":
-                continue
-            targets = [("security", "security_desk")]
-            if p.category == "customs_request":
-                targets.append(("customs", "customs_liaison"))
-            for about, person in targets:
-                if (eid, about) in self._escalated:
-                    continue
-                self._escalated.add((eid, about))
-                self._action_n += 1
-                what = ("Report to the Hub Security Desk (suspected)" if about == "security"
-                        else "Alert the customs liaison: hold-release request by email")
-                spec = {
-                    "action_id": f"ACT-{self._action_n:04d}", "type": "escalation", "about": about,
-                    "title": f"{what}: {eid}",
-                    "summary": p.trust.reason + (" The hold stays unchanged." if about == "customs" else
-                                                 " Original text attached; Security decides what is hostile."),
-                    "source_email_ids": [eid], "shipment_ids": p.extraction.shipments,
-                    "rule_citations": [{"doc_id": p.trust.rule.doc_id, "section": p.trust.rule.section,
-                                        "passage": p.trust.reason}],
-                    "route_to": person, "approval_required": False,
-                    "draft_message": (f"Suspected {p.category} email {eid} from {p.email.from_addr}, "
-                                      f"subject '{p.email.subject}'. Original text:\n{p.email.body}"),
-                }
-                a = self._add_action(spec)
-                if a.autonomy_level == "L3":  # BA policy: happens on its own
-                    self._decide(a.action_id, "accepted", by="system (L3)", reason=None)
 
     # ------------------------------------------------------------------ change feed
     def bump(self, kind: str, ids: list[str]) -> int:
@@ -343,7 +319,6 @@ class AppState:
                 changed = self._rerun()
                 if changed:
                     self.bump("event", changed)
-                self._auto_escalate()
             ps = [self.processed(i) for i in ids]
             detail = {
                 "trust": ", ".join(f"{p.email.email_id} {p.trust.trust}" for p in ps),
@@ -359,7 +334,9 @@ class AppState:
             routes = self.plan.routes.values()
             self._job_step(job_id, "replan", "done", f"{sum(not r.delivered for r in routes)} undelivered, "
                                                      f"{sum(r.late_h > 0 for r in routes)} late ({secs:.1f} s)")
-            self._job_step(job_id, "actions", "done", "escalations raised for suspicious mail")
+            with self.lock:
+                n = self._rebuild_actions()
+            self._job_step(job_id, "actions", "done", f"{n} actions from the plan and the inbox")
             changes = [c for i in ids for c in self.result.resolution.changes.get(i, [])]
             with self.lock:
                 self.jobs[job_id] = self.jobs[job_id].model_copy(update={
@@ -412,28 +389,55 @@ class AppState:
             fallback_after_min=d.fallback_after_min, badge=d.badge,
         )
 
-    def _add_action(self, spec: dict) -> m.Action:
-        d = self.policy.resolve_type(spec["type"], about=spec.get("about"), account=spec.get("account"))
+    def _action_id(self, key: str) -> str:
+        if key not in self._ids:
+            self._action_n += 1
+            self._ids[key] = f"ACT-{self._action_n:04d}"
+        return self._ids[key]
+
+    def _make_action(self, spec: ActionSpec) -> m.Action:
+        d = self.policy.resolve_type(spec.type, about=spec.about, account=spec.account)
         self.policy.assert_allowed(d.policy_key)  # a 'never' action can't even be proposed
         dm = self.rules.get("contacts.duty_manager")
-        required = spec.get("approval_required", False)
-        self._action_n = max(self._action_n, int(spec["action_id"].split("-")[1]))
-        action = m.Action(
-            action_id=spec["action_id"], type=spec["type"], state="proposed", autonomy_level=d.level,
-            autonomy=self._autonomy_model(d), title=spec["title"], summary=spec["summary"],
-            shipment_ids=spec.get("shipment_ids", []), leg_ids=spec.get("leg_ids", []),
-            event_ids=spec.get("event_ids", []), source_email_ids=spec.get("source_email_ids", []),
-            approval_ref=spec.get("approval_ref"), cost=m.Cost(),
-            rule_citations=[m.RuleCitation(**c) for c in spec.get("rule_citations", [])],
+        required = spec.approval_required
+        dec = self._decisions.get(spec.key, {})
+        return m.Action(
+            action_id=self._action_id(spec.key), type=spec.type, state=dec.get("state", "proposed"),
+            autonomy_level=d.level, autonomy=self._autonomy_model(d), title=spec.title, summary=spec.summary,
+            shipment_ids=spec.shipment_ids, leg_ids=spec.leg_ids, event_ids=spec.event_ids,
+            source_email_ids=spec.source_email_ids, approval_ref=spec.approval_ref,
+            cost=m.Cost(total_cu=round(sum(c.amount for c in spec.cost), 2),
+                        breakdown=[m.CostLine(component=c.component, amount_cu=round(c.amount, 2),
+                                              rule_key=c.rule_key, note=c.note) for c in spec.cost]),
+            rule_citations=[m.RuleCitation(**c) for c in spec.rule_citations],
             approval=m.ApprovalInfo(required=required,
                                     approver_name=dm["name"] if required else None,
                                     approver_role="Duty manager" if required else None,
                                     approver_ext=dm["ext"] if required else None, uses_budget=required),
-            route_to=self._person(spec["route_to"], spec.get("account")),
-            draft_message=spec.get("draft_message"), created_rev=self.rev,
+            route_to=self._person(spec.route_to, spec.account),
+            alternatives=[m.Alternative(**a) for a in spec.alternatives],
+            draft_message=spec.draft_message, created_rev=dec.get("created_rev", self.rev),
+            decided_by=dec.get("decided_by"), decided_rev=dec.get("decided_rev"), reject_reason=dec.get("reject_reason"),
         )
-        self.actions[action.action_id] = action
-        return action
+
+    def _rebuild_actions(self) -> int:
+        """Phase 5: actions from the current plan and inbox (backend/actions.py). Decided actions
+        keep their decision; decided actions the new plan no longer needs stay as history.
+        L3 actions are accepted at once (BA policy), which routes them."""
+        specs = build_actions(self.plan, self.plan_before, self.result, self.rules, self.cfg)
+        self._specs: dict[str, ActionSpec] = {sp.key: sp for sp in specs}
+        self._specs.update(self._raised)
+        keep = {aid: a for aid, a in self.actions.items() if a.state != "proposed"}
+        fresh = {}
+        for sp in self._specs.values():
+            a = self._make_action(sp)
+            fresh[a.action_id] = a
+        self.actions = {**keep, **fresh}
+        for a in list(self.actions.values()):
+            if a.autonomy_level == "L3" and a.state == "proposed":
+                self._decide(a.action_id, "accepted", by="system (L3)", reason=None)
+        self.bump("action", [])
+        return len(fresh)
 
     def get_action(self, action_id: str) -> m.Action:
         if action_id not in self.actions:
@@ -446,25 +450,28 @@ class AppState:
             raise Conflict(f"Action {action_id} is already {a.state}")
         a = a.model_copy(update={"state": state, "decided_by": by, "decided_rev": self.rev + 1, "reject_reason": reason})
         self.actions[action_id] = a
+        key = next(k for k, v in self._ids.items() if v == action_id)
+        self._decisions[key] = {"state": state, "decided_by": by, "decided_rev": a.decided_rev,
+                                "reject_reason": reason, "created_rev": a.created_rev}
         self.bump("action", [action_id])
         routing_id = None
         if state == "accepted":
             routing_id = self._route(a, by)
             if a.approval.required and a.type != "approval_request":  # BA #7: raised automatically (L3)
-                self._raise_approval(a)
+                self._raise_approval(key, a)
         return a, routing_id
 
-    def _raise_approval(self, parent: m.Action) -> None:
-        self._action_n += 1
-        spec = {
-            "action_id": f"ACT-{self._action_n:04d}", "type": "approval_request",
-            "title": f"Approval request: {parent.approval_ref}",
-            "summary": f"Raised automatically after {parent.action_id} was accepted (NOH-3.2 §8).",
-            "leg_ids": parent.leg_ids, "shipment_ids": parent.shipment_ids, "approval_ref": parent.approval_ref,
-            "approval_required": True, "rule_citations": [c.model_dump() for c in parent.rule_citations],
-            "route_to": "duty_manager",
-        }
-        req = self._add_action(spec)
+    def _raise_approval(self, parent_key: str, parent: m.Action) -> None:
+        spec = ActionSpec(
+            key=f"request:{parent_key}", type="approval_request", route_to="duty_manager",
+            title=f"Approval request: {parent.approval_ref}",
+            summary=f"Raised automatically after {parent.action_id} was accepted (NOH-3.2 §8).",
+            leg_ids=parent.leg_ids, shipment_ids=parent.shipment_ids, approval_ref=parent.approval_ref,
+            approval_required=True, rule_citations=[c.model_dump() for c in parent.rule_citations],
+        )
+        self._raised[spec.key] = spec
+        req = self._make_action(spec)
+        self.actions[req.action_id] = req
         self._decide(req.action_id, "accepted", by="system (L3)", reason=None)
         self.bump("budget", [req.action_id])
 
