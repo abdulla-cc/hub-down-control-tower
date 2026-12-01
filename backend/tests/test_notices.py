@@ -1,58 +1,29 @@
 """Phase 3a: the rules pipeline on the 37 hour-0 notices (+ the 14 other emails), and on
 unseen wording, since the jury drops in emails we have never seen.
 
-EXPECTED_EVENTS is our hand reading of N001-N037 under NHT-1.4 (worked out before the code
-ran; see the comments). It is the ground truth for events.json at hour 0.
+EXPECTED_EVENTS (from tests/fixtures/expected_hour0.json) is the ground truth for events.json
+at hour 0.
 """
 
 from __future__ import annotations
 
+import json
 import random
 
 import pytest
 
 from backend.emails import RawEmail, load_inbox
+from backend.evaluate import FIXTURE
 from backend.events import export_events
 from backend.loader import DATA_DIR, load_network
 from backend.notices import NoticeConfig, assess_trust, extract, read_amount
 from backend.pipeline import run
 from backend.rules import load_rules
 
-EXPECTED_EVENTS = {
-    "hub_loss": [
-        {"hub": "DAC", "from_h": 6.0, "to_h": 15.0, "factor": 0.5},   # N004 roughly half
-        {"hub": "BKK", "from_h": 7.0, "to_h": 25.0, "factor": 0.6},   # N008 range ICT, extended by N024
-        {"hub": "SGN", "from_h": 8.0, "to_h": 96.0, "factor": 0.3},   # N003 down 70%, until further notice
-        {"hub": "CEB", "from_h": 13.0, "to_h": 26.0, "factor": 0.6},  # N019 replaces N006 (same hub, overlap)
-        {"hub": "BOM", "from_h": 15.0, "to_h": 96.0, "factor": 0.6},  # N015 Chhatrapati Shivaji "reduced"
-        {"hub": "CGK", "from_h": 16.0, "to_h": 96.0, "factor": 0.5},  # N018 Soekarno-Hatta 4:00PM
-        {"hub": "HKG", "from_h": 23.0, "to_h": 35.0, "factor": 0.6},  # N034 about 60% (not the earlier 70%)
-        {"hub": "PEN", "from_h": 24.0, "to_h": 39.0, "factor": 0.6},  # N029 Z times
-        {"hub": "HAN", "from_h": 31.0, "to_h": 42.0, "factor": 0.6},  # N010 range, Z times
-        {"hub": "MNL", "from_h": 65.0, "to_h": 81.0, "factor": 0.8},  # N028
-    ],
-    "cancellations": [
-        {"origin": "BKK", "dest": "BOM", "mode": "road", "from_h": 3.0, "to_h": 13.0},   # N009 no zone = MYT
-        {"origin": "SIN", "dest": "DAC", "mode": "road", "from_h": 3.0, "to_h": 20.0},   # N001 SGT
-        {"origin": "HAN", "dest": "PEN", "mode": "road", "from_h": 9.0, "to_h": 20.0},   # N004
-        {"origin": "HKG", "dest": "SUB", "mode": "air", "from_h": 9.0, "to_h": 20.0},    # N004
-        {"origin": "CGK", "dest": "MNL", "mode": "road", "from_h": 11.0, "to_h": 23.0},  # N020 Corridor Alpha x8
-        {"origin": "HKG", "dest": "SUB", "mode": "road", "from_h": 11.0, "to_h": 23.0},
-        {"origin": "MNL", "dest": "CGK", "mode": "road", "from_h": 11.0, "to_h": 23.0},
-        {"origin": "PEN", "dest": "SIN", "mode": "road", "from_h": 11.0, "to_h": 23.0},
-        {"origin": "SGN", "dest": "TPE", "mode": "road", "from_h": 11.0, "to_h": 23.0},
-        {"origin": "SIN", "dest": "PEN", "mode": "road", "from_h": 11.0, "to_h": 23.0},
-        {"origin": "SUB", "dest": "HKG", "mode": "road", "from_h": 11.0, "to_h": 23.0},
-        {"origin": "TPE", "dest": "SGN", "mode": "road", "from_h": 11.0, "to_h": 23.0},
-        {"origin": "KUL", "dest": "PEN", "mode": "road", "from_h": 13.0, "to_h": 31.0},  # N016 4 h after, 18 h
-        {"origin": "CGK", "dest": "MNL", "mode": "air", "from_h": 16.0, "to_h": 38.0},   # N030
-        {"origin": "CEB", "dest": "TPE", "mode": "road", "from_h": 18.0, "to_h": 30.0},  # N022 replaces N012 road
-        {"origin": "CEB", "dest": "TPE", "mode": "air", "from_h": 21.0, "to_h": 33.0},   # N012 flights part stays
-        {"origin": "HKG", "dest": "SUB", "mode": "road", "from_h": 26.0, "to_h": 37.0},  # N034 (no overlap w/ N020)
-        {"origin": "PEN", "dest": "KUL", "mode": "air", "from_h": 26.0, "to_h": 37.0},   # N034
-        {"origin": "SIN", "dest": "BKK", "mode": "road", "from_h": 28.0, "to_h": 41.0},  # N037 6 h after, 13 h
-    ],
-}
+# Ground truth lives in tests/fixtures/expected_hour0.json ("final_events"): our hand reading of
+# N001-N037 under NHT-1.4, worked out before the code ran. Per-email labels are scored by
+# backend/evaluate.py (test_evaluate.py).
+EXPECTED_EVENTS = json.loads(FIXTURE.read_text(encoding="utf-8"))["final_events"]
 # Never in events.json: N002 (retracted by N017), N007 (retracted by N027), N021 (retracted by N025),
 # N006 (replaced by N019), N012 road (replaced by N022), N011/N035 social media, N023/N032 injection,
 # N036 forwarded via unknown domain, N005/N013/N014/N026/N031/N033 non-events.
