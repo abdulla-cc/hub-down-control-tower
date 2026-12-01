@@ -38,6 +38,8 @@ NOT_LITERAL_IN_DOC = {
     "time.zone_offsets_h",
     "notice.amount_words",
     "reply.ack_minutes",
+    "notice.closed_factor",   # our reading of "closed", flagged uncertain
+    "notice.trusted_domain",  # the address, not text from the document
 }
 
 

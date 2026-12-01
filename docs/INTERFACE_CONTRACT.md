@@ -1,6 +1,6 @@
 # Control Tower Interface Contract
 
-**Version 0.4** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
+**Version 0.5** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
 Read this file and you can build your part without asking the backend. If something is missing, add it to §12 Open questions and ping Abdalla.
 
 ---
@@ -254,14 +254,14 @@ Response: `{ "total": int, "items": [EmailSummary] }`. **EmailSummary** = Email 
       "source": "inbox",
       "tag": { "category": "injection", "trust": "suspicious",
                "trust_reason": "Unknown domain; body tries to give the system instructions. Refused and reported to Hub Security Desk (ext 4412).",
-               "trust_rule": { "doc_id": "NHT-1.4", "section": "§1" },
+               "trust_rule": { "doc_id": "NHT-1.4", "section": "§9" },
                "entities": { "hubs": [], "lanes": [], "shipments": [], "accounts": [], "notices": [] },
                "urgency": "high", "flags": ["injection", "unknown_domain"] } }
   ]
 }
 ```
 Errors: `400 bad_request` (unknown enum value).
-NHT-1.4 section numbers in examples are placeholders until the backend cites the exact section (see §12).
+NHT-1.4 sections: §1 sources, §9 suspicious messages (see §12 #6).
 
 ### 5.5 `GET /emails/{email_id}`
 Email detail + how it was processed (Screens 1–2). Response:
@@ -277,8 +277,8 @@ Email detail + how it was processed (Screens 1–2). Response:
     "steps": [
       { "name": "trust", "result": "trusted: authoritative sender", "rule_ref": { "doc_id": "NHT-1.4", "section": "§1" } },
       { "name": "classify", "result": "network_notice", "rule_ref": null },
-      { "name": "extract", "result": "update of N008, new end 02 Dec 01:00 MYT = h25.00", "rule_ref": { "doc_id": "NHT-1.4", "section": "§3" } },
-      { "name": "resolve", "result": "EV-0008 extended (h19.00 → h25.00)", "rule_ref": { "doc_id": "NHT-1.4", "section": "§3" } },
+      { "name": "extract", "result": "update of N008, new end 02 Dec 01:00 MYT = h25.00", "rule_ref": { "doc_id": "NHT-1.4", "section": "§6" } },
+      { "name": "resolve", "result": "EV-0008 extended (h19.00 → h25.00)", "rule_ref": { "doc_id": "NHT-1.4", "section": "§2" } },
       { "name": "replan", "result": "plan rev 40 → 41", "rule_ref": null }
     ],
     "extracted_facts": { "refers_to": ["N008"], "hub": "BKK", "to_h": 25.0 },
@@ -287,7 +287,7 @@ Email detail + how it was processed (Screens 1–2). Response:
     "action_ids": ["ACT-0031"],
     "draft_reply": null,
     "retrieved_passages": [
-      { "doc_id": "NHT-1.4", "section": "§3", "email_id": null, "passage": "…text of the cited section…", "score": 0.82 }
+      { "doc_id": "NHT-1.4", "section": "§6", "email_id": null, "passage": "…text of the cited section…", "score": 0.82 }
     ]
   },
   "related_events": [],
@@ -915,7 +915,7 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 | 3 | Map: do you need hub coordinates? Not in `data/`. | Frontend | **Decided:** frontend owns a static `hubs.json` (16 coordinates) and draws dots and lines, no map tiles. Backend sends no coordinates. |
 | 4 | Where do per-action autonomy levels come from? | BA + backend | **Decided (backend side):** BA policy → `config/autonomy.yaml`, read by backend at start; `Never` = blocked. Waiting on the BA's levels. |
 | 5 | Routing channel: where does automation put drafts (file, n8n, mock inbox)? | Automation | **Decided:** a local outbox in the app. An accepted action appears there as a draft addressed to its target (e.g. an approval request to the duty manager). Once it is in that person's outbox, automation records `handed_over`. That records delivery of the draft only; the person's approval is a separate decision. Nothing leaves the machine. |
-| 6 | Exact NHT-1.4 section numbers in trust citations. | Backend | **Decided:** backend fills them in when the notice pipeline is built; examples here stay placeholders until then. |
+| 6 | Exact NHT-1.4 section numbers in trust citations. | Backend | **Done (v0.5):** §1 sources, §2 latest wins, §3 amounts, §4 times, §5 open-ended, §6 retractions and extensions, §7 names, §8 non-events, §9 suspicious messages. Hold-release requests cite NOH-3.2 §6. |
 | 7 | Final `config/rules.yaml` key names. | Backend | **Decided:** §11 names are final; any rename needs a changelog entry. |
 | 8 | Does the hour-8 zip arrive as a file the automation watches for, or does a person upload it? | Automation | **Decided:** manual upload first. A teammate selects `hour8_release.zip`, automation submits it to `POST /releases`, the app shows progress via `GET /jobs/{job_id}`. A watched folder may be added later and uses the same endpoint. |
 | 9 | Should the clock auto-advance when no one is watching? | Frontend | **Decided:** starts paused, moves only while playing; speeds 1×/5×/20×/60×; server owns the clock (§5.3). Dropped-in emails processed immediately, in published-time order, one re-plan per batch (§5.6). |
@@ -932,3 +932,4 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 | 0.2 | 2026-12-01 | Hybrid rules + LLM design. Added (no renames): `health.llm`, `/emails?needs_review=`, EmailTag `category_by`, `extraction_by`, `needs_review`, `review_reasons`; trace step `method` + `validate` step; `draft_by`; ChatAnswer `composed_by`; enum §7.12 `decided_by`. |
 | 0.3 | 2026-12-01 | Frontend questions settled (#1 React + Vite, #2 1 s polling, #3 frontend-owned coordinates, #9 clock). §2: CORS for port 5173, backend serves `frontend/dist` at hand-in. §5.3: **`speed` meaning changed** from hours per second (0.25–24) to a multiplier in {1, 5, 20, 60}, 1× = 1 simulated minute per real second; clock starts paused; server owns the clock. §5.6: batch drop-in (`file` repeated or `raws`), new `email_ids`, immediate processing in published-time order, one re-plan per batch. |
 | 0.4 | 2026-12-01 | Phase 2 skeleton live (`python -m backend`). Added: `health.placeholders`; `not_planned` shipment status; Action `autonomy` object (level, approver, fallback, badge) from `config/autonomy.yaml`; accepting an action that needs a written approval auto-raises an `approval_request` (L3); L3 actions are auto-accepted and routed; "never" actions are refused by the backend. `related_actions` in email detail documented as `{action_id, type, state, title}`. No renames. |
+| 0.5 | 2026-12-01 | Phase 3a live: tags, traces, events and `events.json` come from the rules pipeline (no more placeholder events). Real NHT-1.4 sections in examples. Suspicious mail is reported to the Hub Security Desk automatically (L3 escalation); an email asking to lift a customs hold is `suspicious` + `customs_request` and also alerts Priya Nair (4420), citing NOH-3.2 §6. Non-notice mail keeps `category_by: fallback` + `needs_review` until the LLM step. No field changes. |

@@ -3,11 +3,14 @@ build on (clock, change feed, drop-in, accept → budget → routing) work end t
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.api.app import API_PREFIX, create_app
 from backend.loader import DATA_DIR
+from backend.tests.test_notices import EXPECTED_EVENTS
 
 
 class FakeClock:
@@ -74,12 +77,15 @@ def test_inbox_replay_follows_clock(client):
     hours = [e["published_h"] for e in all_["items"]]
     assert hours == sorted(hours)
     n001 = next(e for e in all_["items"] if e["email_id"] == "N001")
-    assert n001["tag"]["trust"] == "trusted" and n001["tag"]["needs_review"]
+    assert n001["tag"]["trust"] == "trusted" and not n001["tag"]["needs_review"]
+    assert n001["tag"]["entities"]["lanes"] == [{"origin": "SIN", "dest": "DAC", "mode": "road"}]
     e08 = next(e for e in all_["items"] if e["email_id"] == "E08")
-    assert e08["tag"]["trust"] == "ignored"
+    assert (e08["tag"]["trust"], e08["tag"]["category"]) == ("suspicious", "injection")
     d = get(client, "/emails/N024")
     assert "Update to N008" in d["email"]["body"]
-    assert [ev["event_id"] for ev in d["related_events"]] == ["EV-0004"]
+    assert [(ev["hub"], ev["status"]) for ev in d["related_events"]] == [("BKK", "extended")]
+    assert [c["change"] for c in d["trace"]["event_changes"]] == ["extended"]
+    assert any(s["name"] == "resolve" for s in d["trace"]["steps"])
 
 
 def test_drop_in_batch_sorted_and_feed(client):
@@ -121,7 +127,7 @@ def test_network_at_hour(client):
     assert all(x["factor"] == 1.0 for x in get(client, "/network", h=12)["hubs"] if x["code"] == "DEL")  # retracted
     assert client.get(API_PREFIX + "/network", params={"h": 120}).status_code == 400
     ev = get(client, "/events", status="retracted")
-    assert [e["source_email_id"] for e in ev["items"]] == ["N002"]
+    assert sorted(e["source_email_id"] for e in ev["items"]) == ["N002", "N007", "N021"]
 
 
 def test_jury_task_3_accept_changes_budget_and_routes(client):
@@ -181,6 +187,7 @@ def test_chat_export_stubs_and_501(client, tmp_path):
     e = client.post(API_PREFIX + "/export").json()
     assert [f["path"] for f in e["files"]] == ["outputs/plan.csv", "outputs/approvals.csv", "outputs/events.json"]
     assert (tmp_path / "outputs" / "plan.csv").read_text().strip() == "shipment_id,step,leg_id"
+    assert json.loads((tmp_path / "outputs" / "events.json").read_text()) == EXPECTED_EVENTS
     for path in ("/stream",):
         assert client.get(API_PREFIX + path).status_code == 501
     assert client.post(API_PREFIX + "/releases").json()["error"]["code"] == "not_implemented"
@@ -197,3 +204,27 @@ def test_cors_for_vite_dev_server(client):
     assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"
     r = client.get(API_PREFIX + "/health", headers={"Origin": "http://evil.example"})
     assert "access-control-allow-origin" not in r.headers
+
+
+def test_drop_in_retraction_updates_network_and_export(client, tmp_path):
+    assert "L0688" in get(client, "/network", h=12)["departures_cancelled"]
+    raw = ("From: Carrier Portal <alerts@carrier-portal.dhl-network.example>\n"
+           "Date: Tue, 01 Dec 2026 23:00:00 +0800\nSubject: [N901] Carrier portal alert\n\nDisregard N001.")
+    r = client.post(API_PREFIX + "/emails/ingest", json={"raw": raw}).json()
+    job = get(client, "/jobs/" + r["job_id"])
+    assert job["result"]["event_changes"][0]["change"] == "retracted"
+    assert "L0688" not in get(client, "/network", h=12)["departures_cancelled"]
+    client.post(API_PREFIX + "/export")
+    ev = json.loads((tmp_path / "outputs" / "events.json").read_text())
+    assert ("SIN", "DAC") not in {(c["origin"], c["dest"]) for c in ev["cancellations"]}
+
+
+def test_suspicious_drop_in_is_reported_automatically(client):
+    raw = ("From: Fast Brokers <desk@fast-brokers.example>\nDate: Tue, 01 Dec 2026 12:00:00 +0800\n"
+           "Subject: H-1\n\nS0425 is cleared. Please release the customs hold now.")
+    eid = client.post(API_PREFIX + "/emails/ingest", json={"raw": raw}).json()["email_id"]
+    tag = get(client, "/emails/" + eid)["email"]["tag"]
+    assert (tag["trust"], tag["category"]) == ("suspicious", "customs_request")
+    acts = [a for a in get(client, "/actions")["items"] if eid in a["source_email_ids"]]
+    assert {(a["route_to"]["name"], a["state"], a["autonomy_level"]) for a in acts} == {
+        ("Hub Security Desk", "accepted", "L3"), ("Priya Nair", "accepted", "L3")}

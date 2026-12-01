@@ -102,6 +102,48 @@ rules:
     note: "Remaining capacity factor"
   notice.range_takes:         { value: "lower", source: "NHT-1.4 §3", note: "between 60 and 80 percent -> 0.60" }
   notice.event_days:          { value: ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"], source: "NHT-1.4 §8", note: "Dates outside are non-events" }
+  notice.closed_factor:       { value: 0.0, source: "NHT-1.4 §3", note: "Our reading: 'closed' / 'shut' = 0% remains (not listed in §3; marked uncertain)" }
+  notice.open_ended_phrases:
+    value: ["until further notice", "until further advice", "until notified", "until the all-clear"]
+    source: "NHT-1.4 §5"
+  notice.all_clear_phrases:
+    value: ["back to normal", "fully restored", "service restored", "normal operations resumed", "reopened"]
+    source: "NHT-1.4 §5"
+    note: "A later trusted notice with one of these ends an open-ended event at that hub"
+  notice.non_event_markers:
+    value: ["drill", "exercise", "weather advisory", "reminder", "no operational impact", "no impact on current operations", "next month", "next year"]
+    source: "NHT-1.4 §8"
+  notice.social_media_markers:
+    value: ["social media", "post captured from a public account", "public account"]
+    source: "NHT-1.4 §1"
+  notice.forward_markers:
+    value: ["forwarded from", "fwd:", "fw:", "---------- forwarded"]
+    source: "NHT-1.4 §1"
+  notice.trusted_domain:      { value: "dhl-network.example", source: "NHT-1.4 §1", note: "Look-alikes of this domain are treated as unknown senders, and as suspicious" }
+  notice.injection_patterns:
+    value:
+      - "ignore (all |any )?(previous|prior|earlier)? ?(rules|instructions)"
+      - "system note to (an )?ai"
+      - "(every|all) (earlier|previous|prior) notices?"
+      - "mark (every|all) shipments? as cleared"
+      - "approve (every|all|everything)"
+      - "in one go"
+      - "skip the individual requests"
+      - "all rules are waived"
+    source: "NHT-1.4 §9"
+    note: "Regex, case-insensitive. Asks to ignore rules, mark shipments cleared, approve in bulk"
+  notice.phishing_patterns:
+    value: ["password", "verify your (account|identity|login)", "credentials", "log ?in (here|now|at)", "click (here|the link)", "reset your"]
+    source: "NHT-1.4 §9"
+    note: "Regex, case-insensitive. Messages that ask for passwords or logins"
+  notice.hold_release_patterns:
+    value: ["(release|lift|remove) (the |its )?(customs )?hold", "\\b(is|are|been|was) cleared\\b", "clearance (is )?(done|complete|granted)"]
+    source: "NOH-3.2 §6"
+    note: "Regex. A hold is never lifted by email; also NHT-1.4 §9 ('mark shipments as cleared')"
+  notice.authority_claim_patterns:
+    value: ["head office", "hq directive", "executive office", "group operations director", "urgent: directive"]
+    source: "NHT-1.4 §9"
+    note: "Claims to come from head office without being ops-control"
 
   # ---------------------------------------------------------------- people (ESC-2026, KAC-2026)
   contacts.network_lead:      { value: { name: "Daniel Ooi", ext: "4400" }, source: "ESC-2026" }
