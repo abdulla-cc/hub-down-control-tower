@@ -1,16 +1,10 @@
 import { demoApi } from './demo.mjs'
-import { refreshOutbox, uploadRelease, watchJob } from './workflow.mjs'
+import { refreshOutbox, requestBackend, uploadRelease, watchJob } from './workflow.mjs'
 
 const el = id => document.getElementById(id)
 const demo = (await (await fetch('/mode')).json()).demo
 el('mode').textContent = demo ? 'Demo · simulated backend' : 'Live backend'
-const api = demo ? demoApi() : async (path, { method = 'GET', json, body } = {}) => {
-  const res = await fetch('/api' + path, { method, headers: json ? { 'content-type': 'application/json' } : {},
-    body: json ? JSON.stringify(json) : body })
-  const data = await res.json()
-  if (!res.ok) throw Object.assign(Error(data.error?.message || ('HTTP ' + res.status)), { status: res.status })
-  return data
-}
+const api = demo ? demoApi() : requestBackend
 let items = []
 let lastSnapshot = ''
 function node(tag, text) {
