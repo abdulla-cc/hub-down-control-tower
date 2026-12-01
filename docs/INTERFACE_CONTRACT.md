@@ -887,7 +887,7 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 | 1 | React or Streamlit? Either works against this API. | Frontend | Decide by hour 3; tell backend if you need CORS for a dev server port. |
 | 2 | Polling interval OK at 1–2 s, or do you need `/stream` (SSE)? | Frontend | Polling for v0.1. |
 | 3 | Map: do you need hub coordinates? Not in `data/`. | Frontend | Frontend owns a small static coordinates file, or a graph layout without geography. |
-| 4 | Where do per-action autonomy levels come from? | BA + backend | **Decided (backend side):** BA policy → `config/autonomy.yaml`, read by backend at start; `Never` = blocked. Waiting on the BA's levels: see `docs/BA_AUTONOMY_BRIEF.md`. |
+| 4 | Where do per-action autonomy levels come from? | BA + backend | **Decided (backend side):** BA policy → `config/autonomy.yaml`, read by backend at start; `Never` = blocked. Waiting on the BA's levels. |
 | 5 | Routing channel: where does automation put drafts (file, n8n, mock inbox)? | Automation | A local "outbox" view in the app; nothing leaves the machine. |
 | 6 | Exact NHT-1.4 section numbers in trust citations. | Backend | **Decided:** backend fills them in when the notice pipeline is built; examples here stay placeholders until then. |
 | 7 | Final `config/rules.yaml` key names. | Backend | **Decided:** §11 names are final; any rename needs a changelog entry. |
