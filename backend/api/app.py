@@ -23,6 +23,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from backend.api import models as m
 from backend.api.state import PLACEHOLDER_ENDPOINTS, AppState, Conflict, NotFound
 from backend.autonomy import load_autonomy
+from backend.costs import CostModel
 from backend.emails import EmailParseError
 from backend.llm import get_llm
 from backend.loader import DATA_DIR, load_network
@@ -214,19 +215,43 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
 
     @api.get("/impact", response_model=m.Impact)
     def impact(h: float | None = None):
-        ships = list(state.network.shipments.values())
+        plan = state.plan
+        routes = list(plan.routes.values())
         managers = rules.get("contacts.account_managers")
         min_pct = float(rules.get("key_accounts.min_delivered_pct"))
         kas = []
-        for a in rules.get("key_accounts.ids"):
-            n = sum(s.account == a for s in ships)
-            kas.append(m.KeyAccountExposure(account=a, name=KEY_ACCOUNT_NAMES.get(a), account_manager=managers[a],
-                                            shipments=n, delivered=0, delivered_pct=0.0, min_pct=min_pct,
-                                            below_min=False, late=0, undelivered=0))
-        return m.Impact(at_risk=[], key_accounts=kas,
-                        service=m.Service(shipments=len(ships), on_time=0, late=0, undelivered=0,
-                                          on_hold=sum(s.hold_until_h is not None for s in ships)),
-                        cost=m.Cost(), plan_rev=0)
+        for acct, (delivered, total) in plan.ka_delivery.items():
+            mine = [r for r in routes if r.shipment.account == acct]
+            pct = round(100.0 * delivered / total, 1) if total else 100.0
+            kas.append(m.KeyAccountExposure(account=acct, name=KEY_ACCOUNT_NAMES.get(acct), account_manager=managers[acct],
+                                            shipments=total, delivered=delivered, delivered_pct=pct, min_pct=min_pct,
+                                            below_min=pct < min_pct, late=sum(r.late_h > 0 for r in mine),
+                                            undelivered=total - delivered))
+        risky = sorted((r for r in routes if state.status_of(r) != "on_time"),
+                       key=lambda r: (state.status_of(r) == "late", -r.total))[:200]
+        at_risk = [m.AtRisk(shipment_id=r.shipment.shipment_id, account=r.shipment.account,
+                            **{"class": r.shipment.shipment_class}, tier=r.shipment.tier, status=state.status_of(r),
+                            late_h=round(r.late_h, 2), reason=r.why[-1].text if r.why else "",
+                            event_ids=sorted({e for w in r.why for e in w.event_ids})) for r in risky]
+        by_comp: dict[str, float] = {}
+        for r in routes:
+            for c in r.cost:
+                by_comp[c.component] = by_comp.get(c.component, 0.0) + c.amount
+        by_comp["departure_fixed"] = sum(plan.fixed_cost.values())
+        extra, _missing = CostModel(rules).approvals_cost(len(plan.approvals))
+        by_comp["approval_request"] = extra
+        keys = {"movement": "cost.movement_per_kg", "departure_fixed": "cost.departure_fixed",
+                "lateness": "lateness.rate_per_h", "contract_breach": "breach.fixed_cost", "storage": "storage.free_h",
+                "undelivered": "undelivered.extra_cost", "spoilage": "perishable.spoilage_fixed_cost",
+                "approval_request": "approvals.extra_request_cost"}
+        lines = [m.CostLine(component=k, amount_cu=round(v, 2), rule_key=keys.get(k, k)) for k, v in by_comp.items() if v]
+        statuses = [state.status_of(r) for r in routes]
+        return m.Impact(at_risk=at_risk, key_accounts=kas,
+                        service=m.Service(shipments=len(routes), on_time=statuses.count("on_time"),
+                                          late=statuses.count("late"), undelivered=statuses.count("undelivered"),
+                                          on_hold=statuses.count("on_hold")),
+                        cost=m.Cost(total_cu=round(sum(x.amount_cu for x in lines), 2), breakdown=lines),
+                        plan_rev=state.plan_rev)
 
     # ------------------------------------------------------------------ 5.11–5.15 actions
     @api.get("/actions", response_model=m.ActionList)
@@ -273,24 +298,35 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
 
     # ------------------------------------------------------------------ 5.16–5.17 shipments
     def ship_fields(s) -> dict:
+        r = state.route(s.shipment_id)
+        status = state.status_of(r)
         flags = ["remarks_injection"] if "ignore" in s.remarks.lower() and "restriction" in s.remarks.lower() else []
         return dict(shipment_id=s.shipment_id, origin=s.origin, dest=s.dest, weight_kg=round(s.weight_kg, 2),
                     tier=s.tier, **{"class": s.shipment_class}, account=s.account, is_key_account=s.is_key_account,
                     dg=s.dg, cold=s.cold, ready_h=s.ready_h, ready_iso=to_iso(s.ready_h, state.cfg),
                     due_h=s.due_h, due_iso=to_iso(s.due_h, state.cfg), hold_until_h=s.hold_until_h,
-                    status="not_planned", at_risk=False, eta_h=None, eta_iso=None, late_h=0.0, flags=flags)
+                    status=status, at_risk=status in ("late", "undelivered", "on_hold"),
+                    eta_h=r.eta_h, eta_iso=to_iso(r.eta_h, state.cfg) if r.eta_h is not None else None,
+                    late_h=round(r.late_h, 2), flags=flags)
+
+    def cost_model(lines) -> m.Cost:
+        return m.Cost(total_cu=round(sum(c.amount for c in lines), 2),
+                      breakdown=[m.CostLine(component=c.component, amount_cu=round(c.amount, 2), rule_key=c.rule_key,
+                                            note=c.note) for c in lines])
 
     @api.get("/shipments", response_model=m.ShipmentList)
     def shipments(q: str | None = None, account: str | None = None, hub: str | None = None,
                   status: list[m.ShipmentStatus] = Query(default=[]), class_: str | None = Query(None, alias="class"),
                   tier: str | None = None, key_account: bool | None = None,
                   limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)):
+        def via(s):
+            return {leg.origin for leg in state.route(s.shipment_id).legs} | {s.origin, s.dest}
         items = [s for s in state.network.shipments.values()
                  if (not q or s.shipment_id.upper().startswith(q.upper()))
-                 and (not account or s.account == account) and (not hub or hub in (s.origin, s.dest))
+                 and (not account or s.account == account) and (not hub or hub in via(s))
                  and (not class_ or s.shipment_class == class_) and (not tier or s.tier == tier)
                  and (key_account is None or s.is_key_account == key_account)
-                 and (not status or "not_planned" in status)]
+                 and (not status or state.status_of(state.route(s.shipment_id)) in status)]
         return m.ShipmentList(total=len(items),
                               items=[m.ShipmentSummary(**ship_fields(s)) for s in items[offset:offset + limit]])
 
@@ -302,8 +338,21 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
             msg = (f"Shipment {shipment_id} is not in the plan: row rejected ({rejected.reason})" if rejected
                    else f"Shipment {shipment_id} does not exist")
             raise _err(404, "not_found", msg, shipment_id=shipment_id)
-        return m.Shipment(**ship_fields(s), cost=m.Cost(), remarks=s.remarks,
-                          why=[m.Reason(text="Not planned yet: the planner arrives in Phase 4.")],
+        r = state.route(shipment_id)
+        plan = state.plan
+        route = []
+        prev = None
+        for i, leg in enumerate(r.legs, start=1):
+            wait = leg.depart_h - (prev.arrive_h if prev else r.start_h)
+            route.append(m.RouteLeg(step=i, leg_id=leg.leg_id, origin=leg.origin, dest=leg.dest, mode=leg.mode,
+                                    depart_h=leg.depart_h, arrive_h=leg.arrive_h, wait_before_h=round(wait, 2),
+                                    load_kg=round(plan.load_kg.get(leg.leg_id, 0.0), 1),
+                                    capacity_kg=round(leg.capacity_kg, 1)))
+            prev = leg
+        why = [m.Reason(text=w.text, rule_key=w.rule_key, event_ids=w.event_ids,
+                        citation=m.Citation(doc_id=w.doc_id, section=w.section) if w.doc_id else None) for w in r.why]
+        return m.Shipment(**ship_fields(s), route=route, cost=cost_model(r.cost), why=why, remarks=s.remarks,
+                          approvals_required=[reason for ref, reason in plan.approvals if ref == shipment_id],
                           action_ids=[a.action_id for a in state.actions.values() if shipment_id in a.shipment_ids])
 
     # ------------------------------------------------------------------ 5.18 chat
@@ -315,18 +364,26 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
     # ------------------------------------------------------------------ 5.19 export
     @api.post("/export", response_model=m.ExportResult)
     def export():
+        """The three graded files (CLAUDE.md "Required export"), from the current plan and every
+        ingested email, whatever the replay clock says (contract §5.19)."""
         outputs_dir.mkdir(parents=True, exist_ok=True)
+        plan = state.plan
+        rows = [(sid, i, leg.leg_id) for sid, r in sorted(plan.routes.items()) for i, leg in enumerate(r.legs, start=1)]
         with (outputs_dir / "plan.csv").open("w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerow(["shipment_id", "step", "leg_id"])
-        (outputs_dir / "approvals.csv").write_text("", encoding="utf-8")
-        ev = state.events_json()  # real: every ingested email, whatever the clock (contract §5.19)
+            w = csv.writer(f)
+            w.writerow(["shipment_id", "step", "leg_id"])
+            w.writerows(rows)
+        refs = [ref for ref, _ in plan.approvals]
+        (outputs_dir / "approvals.csv").write_text("".join(x + "\n" for x in refs), encoding="utf-8")
+        ev = state.events_json()
         (outputs_dir / "events.json").write_text(json.dumps(ev, indent=2), encoding="utf-8")
         return m.ExportResult(
-            files=[m.ExportFile(path="outputs/plan.csv", rows=0), m.ExportFile(path="outputs/approvals.csv", rows=0),
+            files=[m.ExportFile(path="outputs/plan.csv", rows=len(rows)),
+                   m.ExportFile(path="outputs/approvals.csv", rows=len(refs)),
                    m.ExportFile(path="outputs/events.json", hub_loss=len(ev["hub_loss"]),
                                 cancellations=len(ev["cancellations"]))],
-            plan_rev=0, written_iso=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
-            warnings=["plan.csv and approvals.csv stay empty until the planner and export are built (Phases 4-5)."],
+            plan_rev=state.plan_rev, written_iso=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+            warnings=[],
         )
 
     # ------------------------------------------------------------------ 5.20–5.22 changes, stream, releases
