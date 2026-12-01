@@ -18,6 +18,7 @@ from pathlib import Path
 
 from backend.emails import load_inbox
 from backend.events import export_events
+from backend.llm import get_llm
 from backend.loader import DATA_DIR, load_network
 from backend.notices import NoticeConfig
 from backend.pipeline import PipelineResult, run
@@ -102,11 +103,11 @@ def evaluate(result: PipelineResult, cfg: NoticeConfig, labels: dict) -> Report:
     return rep
 
 
-def run_evaluation(fixture: Path = FIXTURE, inbox_dir: Path = DATA_DIR / "inbox") -> Report:
+def run_evaluation(fixture: Path = FIXTURE, inbox_dir: Path = DATA_DIR / "inbox", llm=None) -> Report:
     rules = load_rules()
     cfg = NoticeConfig.build(rules, load_network(rules=rules))
     labels = json.loads(fixture.read_text(encoding="utf-8"))
-    result = run(load_inbox(inbox_dir, cfg.time), cfg)
+    result = run(load_inbox(inbox_dir, cfg.time), cfg, llm=llm)
     return evaluate(result, cfg, labels)
 
 
@@ -135,7 +136,9 @@ def main() -> None:
     ap.add_argument("--fixture", type=Path, default=FIXTURE)
     ap.add_argument("--inbox", type=Path, default=DATA_DIR / "inbox")
     args = ap.parse_args()
-    print(format_report(run_evaluation(args.fixture, args.inbox)))
+    llm = get_llm()
+    print(f"LLM: {llm.provider} {llm.model} (available: {llm.available})")
+    print(format_report(run_evaluation(args.fixture, args.inbox, llm=llm)))
 
 
 if __name__ == "__main__":

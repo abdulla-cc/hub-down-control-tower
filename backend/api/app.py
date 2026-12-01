@@ -24,6 +24,7 @@ from backend.api import models as m
 from backend.api.state import PLACEHOLDER_ENDPOINTS, AppState, Conflict, NotFound
 from backend.autonomy import load_autonomy
 from backend.emails import EmailParseError
+from backend.llm import get_llm
 from backend.loader import DATA_DIR, load_network
 from backend.rules import REPO_ROOT, load_rules
 from backend.timeutil import to_iso
@@ -53,10 +54,11 @@ def _err(status: int, code: str, message: str, **details) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message, "details": details})
 
 
-def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=None,
+def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=None, llm=None,
                serve_frontend: bool = True) -> FastAPI:
     rules = load_rules()
-    state = AppState(rules=rules, network=load_network(data_dir, rules), policy=load_autonomy(rules),
+    llm = llm if llm is not None else get_llm()  # from .env / environment; off without a key
+    state = AppState(rules=rules, network=load_network(data_dir, rules), policy=load_autonomy(rules), llm=llm,
                      inbox_dir=data_dir / "inbox", **({"now": now} if now else {}))
 
     app = FastAPI(title="Hub Down Control Tower API", version="0.3",
@@ -87,7 +89,7 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
     @api.get("/health", response_model=m.Health)
     def health():
         return m.Health(status="ok", rev=state.rev, clock_h=round(state.clock_hour(), 2), data_loaded=True,
-                        rules_version=rules.version, llm=m.LlmStatus(provider="off", available=False),
+                        rules_version=rules.version, llm=m.LlmStatus(provider=llm.provider, available=llm.available),
                         placeholders=PLACEHOLDER_ENDPOINTS)
 
     @api.get("/meta", response_model=m.Meta)

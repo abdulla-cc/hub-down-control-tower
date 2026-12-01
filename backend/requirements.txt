@@ -3,7 +3,8 @@ fastapi==0.165.0
 uvicorn==0.55.0
 pydantic==2.14.4
 pyyaml==6.0.4
-rank-bm25==0.2.2     # lexical retrieval candidate (open decision)
+rank-bm25==0.2.2     # BM25 retrieval for Ask the Tower (backend/retrieval.py)
 pytest==9.2.0
 python-multipart==0.0.34   # .eml uploads (POST /emails/ingest)
+google-genai==3.6.1     # LLM adapter (backend/llm.py), only used when LLM_PROVIDER=gemini
 httpx==0.29.0         # FastAPI TestClient
