@@ -1,0 +1,8 @@
+# Backend dependencies (Python 3.12). Install: python -m pip install -r backend/requirements.txt
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+pyyaml==6.0.4
+rank-bm25==0.2.2     # lexical retrieval candidate (open decision)
+pytest==9.2.0
+httpx==0.29.0         # FastAPI TestClient
