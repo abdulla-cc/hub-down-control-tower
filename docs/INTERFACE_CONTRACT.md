@@ -1,6 +1,6 @@
 # Control Tower Interface Contract
 
-**Version 0.1** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
+**Version 0.1.1** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
 Read this file and you can build your part without asking the backend. If something is missing, add it to §12 Open questions and ping Abdalla.
 
 ---
@@ -866,7 +866,7 @@ Account managers have no extension in ESC-2026; route by name.
 
 ## 11. Rule keys referenced here
 
-The backend owns `config/rules.yaml`. These are the keys this contract names; the backend will keep the names once the file exists (see §12).
+The backend owns `config/rules.yaml`. These key names are final (§12 #7); a rename needs a changelog entry.
 
 | Key | Source | Used in |
 |---|---|---|
@@ -887,10 +887,10 @@ The backend owns `config/rules.yaml`. These are the keys this contract names; th
 | 1 | React or Streamlit? Either works against this API. | Frontend | Decide by hour 3; tell backend if you need CORS for a dev server port. |
 | 2 | Polling interval OK at 1–2 s, or do you need `/stream` (SSE)? | Frontend | Polling for v0.1. |
 | 3 | Map: do you need hub coordinates? Not in `data/`. | Frontend | Frontend owns a small static coordinates file, or a graph layout without geography. |
-| 4 | Where do per-action autonomy levels come from? | BA + backend | BA policy → `config/autonomy.yaml`, read by backend. |
+| 4 | Where do per-action autonomy levels come from? | BA + backend | **Decided (backend side):** BA policy → `config/autonomy.yaml`, read by backend at start; `Never` = blocked. Waiting on the BA's levels: see `docs/BA_AUTONOMY_BRIEF.md`. |
 | 5 | Routing channel: where does automation put drafts (file, n8n, mock inbox)? | Automation | A local "outbox" view in the app; nothing leaves the machine. |
-| 6 | Exact NHT-1.4 section numbers in trust citations. | Backend | Filled in when the notice pipeline is built. |
-| 7 | Final `config/rules.yaml` key names. | Backend | Keep §11 names; changelog entry if any change. |
+| 6 | Exact NHT-1.4 section numbers in trust citations. | Backend | **Decided:** backend fills them in when the notice pipeline is built; examples here stay placeholders until then. |
+| 7 | Final `config/rules.yaml` key names. | Backend | **Decided:** §11 names are final; any rename needs a changelog entry. |
 | 8 | Does the hour-8 zip arrive as a file the automation watches for, or does a person upload it? | Automation | Both call `POST /releases`. |
 | 9 | Should the clock auto-advance when no one is watching? | Frontend | Server clock runs only when `playing: true`. |
 
@@ -901,3 +901,4 @@ The backend owns `config/rules.yaml`. These are the keys this contract names; th
 | Version | Date | Change |
 |---|---|---|
 | 0.1 | 2026-12-01 | First contract: 26 endpoints, 14 models, enums, automation rules, jury map, branch flow. |
+| 0.1.1 | 2026-12-01 | Backend questions settled: #4 autonomy levels from `config/autonomy.yaml` (backend side), #6 NHT-1.4 sections filled in with the notice pipeline, #7 §11 rule-key names final. No endpoint or field changes. |
