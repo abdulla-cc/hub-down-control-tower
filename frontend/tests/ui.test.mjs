@@ -55,6 +55,8 @@ try {
   assert.equal(mapData.hubs.length, 16);
   assert.equal(mapData.legs.length, 873);
   assert.equal(mapData.lanes.length, 96);
+  assert.ok(mapData.laneEventsAt({ origin: 'CEB', dest: 'TPE', mode: 'air' }, 22).some((event) => event.source === 'N012'));
+  assert.ok(mapData.laneEventsAt({ origin: 'CEB', dest: 'TPE', mode: 'road' }, 22).some((event) => event.source === 'N022'));
   assert.notDeepEqual([mapData.hubByCode.JKT.latitude, mapData.hubByCode.JKT.longitude], [mapData.hubByCode.CGK.latitude, mapData.hubByCode.CGK.longitude]);
   for (const lane of mapData.lanes) assert.equal(lane.count, mapData.legs.filter((leg) => leg.origin === lane.origin && leg.dest === lane.dest && leg.mode === lane.mode).length);
   const projection = geoMercator().fitExtent([[25, 20], [976, 538]], { type: 'MultiPoint', coordinates: [[63, -14], [135, 35]] });
@@ -285,7 +287,7 @@ try {
   const after = Number(document.querySelector('input[aria-label="Network hour"]').value);
   assert.ok(after > before, `Playback did not advance: ${before} → ${after}`);
   await setRange(document.querySelector('input[aria-label="Network hour"]'), 18);
-  assert.match(document.querySelector('.geo-time-value')?.textContent || '', /Hour 18/);
+  assert.ok(Number(document.querySelector('input[aria-label="Network hour"]').value) >= 18, 'Dragging while playing should advance from the selected hour');
   await click(textButton('Ⅱ Pause'));
   const stopped = Number(document.querySelector('input[aria-label="Network hour"]').value);
   await React.act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
