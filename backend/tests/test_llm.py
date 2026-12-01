@@ -125,3 +125,69 @@ def test_off_llm_flags_open_mail(cfg):
     p = run([mail()], cfg).processed["X100"]
     assert p.category_by == "fallback" and p.needs_review
     assert set(CATEGORIES) >= {"customer_status", "policy_question"}
+
+
+# --------------------------------------------------------------------------- never hang (measured: the SDK can)
+
+class SlowGemini:
+    """A GeminiLLM whose raw request never answers (or fails) without any network."""
+
+    @staticmethod
+    def make(send, **kw):
+        from backend.llm import GeminiLLM
+        llm = GeminiLLM("fake-model", api_key="", **kw)
+        llm._send = send
+        return llm
+
+
+def test_hanging_call_is_abandoned_within_the_deadline():
+    import threading
+    import time as _t
+    release = threading.Event()
+    llm = SlowGemini.make(lambda *a: release.wait(30) or "{}", timeout_s=0.3, attempts=2, cooldown_s=60)
+    t = _t.perf_counter()
+    with pytest.raises(LLMError, match="no answer within"):
+        llm.json("t", "s", {"x": 1}, {})
+    assert _t.perf_counter() - t < 1.5  # one deadline, no second wait after a timeout
+    assert not llm.available
+    t = _t.perf_counter()
+    with pytest.raises(LLMError, match="cooling down"):
+        llm.json("t", "s", {"x": 2}, {})
+    assert _t.perf_counter() - t < 0.1  # during the cool-down callers fall back at once
+    release.set()
+
+
+def test_rate_limit_cools_down_and_other_errors_retry():
+    calls = []
+
+    def quota(*a):
+        calls.append(1)
+        raise RuntimeError("429 RESOURCE_EXHAUSTED")
+    llm = SlowGemini.make(quota, timeout_s=1, attempts=3, backoff_s=0)
+    with pytest.raises(LLMError):
+        llm.json("t", "s", {}, {})
+    assert len(calls) == 1 and not llm.available
+
+    flaky = iter([RuntimeError("503 unavailable"), '{"category": "noise", "reason": "x"}'])
+
+    def once(*a):
+        v = next(flaky)
+        if isinstance(v, Exception):
+            raise v
+        return v
+    llm = SlowGemini.make(once, timeout_s=1, attempts=2, backoff_s=0)
+    assert llm.json("t", "s", {}, {}) == {"category": "noise", "reason": "x"} and llm.available
+
+
+def test_pipeline_and_chat_fall_back_when_the_model_hangs(cfg):
+    import threading
+    import time as _t
+    release = threading.Event()
+    llm = SlowGemini.make(lambda *a: release.wait(30) or "{}", timeout_s=0.3, cooldown_s=60)
+    inbox = load_inbox(DATA_DIR / "inbox", cfg.time)
+    t = _t.perf_counter()
+    res = run(inbox, cfg, llm=llm)
+    assert _t.perf_counter() - t < 3  # 10 open emails in parallel: one deadline, then cool-down
+    open_mail = [p for p in res.processed.values() if p.category_by != "rules"]
+    assert open_mail and all(p.needs_review for p in open_mail)
+    release.set()
