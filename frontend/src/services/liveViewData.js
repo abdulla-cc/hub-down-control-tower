@@ -77,7 +77,7 @@ export function createLiveNetworkProvider(snapshot, events = []) {
     return {
       type: event.kind === 'hub_loss' ? 'hub' : 'cancel', hub: event.hub,
       origin: event.origin, dest: event.dest, mode: event.mode, factor: event.factor,
-      from: event.from_h, to: event.to_h, published: created?.at_h - 0,
+      from: event.from_h, to: event.to_h, published: created?.at_h ?? 0,
       voidAt: voided?.at_h, source: event.source_email_id, history, eventId: event.event_id,
     };
   });
@@ -87,12 +87,17 @@ export function createLiveNetworkProvider(snapshot, events = []) {
     return { ...event, source: latest?.email_id || event.source };
   };
   const activeEventsAt = (hour) => {
-    if (!snapshot || Math.abs(snapshot.h - hour) > 0.001) return [];
+    // The timeline moves more often than network snapshots arrive. Event history
+    // remains authoritative for map highlights between snapshot requests.
+    if (!snapshot || Math.abs(snapshot.h - hour) > 0.001) {
+      return normalized.map((event) => effectiveEvent(event, hour))
+        .filter((event) => event && event.from <= hour && hour < event.to);
+    }
     const byId = new Map(normalized.map((event) => [event.eventId, event]));
     return [
       ...(snapshot.hubs || []).filter((hub) => hub.factor < 1).map((hub) => {
         const source = byId.get(hub.event_id);
-        return { ...source, type: 'hub', hub: hub.code, factor: hub.factor, from: source?.from - hour, to: source?.to - 96, source: effectiveEvent(source || {}, hour)?.source || hub.source_email_id };
+        return { ...source, type: 'hub', hub: hub.code, factor: hub.factor, from: source?.from ?? hour, to: source?.to ?? 96, source: effectiveEvent(source || {}, hour)?.source || hub.source_email_id };
       }),
       ...(snapshot.cancellations || []).map((lane) => {
         const source = byId.get(lane.event_id);

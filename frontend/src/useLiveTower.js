@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiAdapter } from './services/apiAdapter.js';
 
-const initial = { mode: 'connecting', error: '', clock: null, meta: null, emails: [], events: [], actions: [], budget: null, network: null, impact: null, networkLoading: false, rev: 0 };
+const initial = { mode: 'connecting', error: '', clock: null, meta: null, emails: [], events: [], actions: [], budget: null, network: null, impact: null, impactHour: null, networkLoading: false, rev: 0 };
 
 export default function useLiveTower(networkHour) {
   const [state, setState] = useState(initial);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const networkHourRef = useRef(networkHour);
+  networkHourRef.current = networkHour;
   const revRef = useRef(0);
   const busyRef = useRef(false);
 
@@ -63,18 +65,26 @@ export default function useLiveTower(networkHour) {
 
   useEffect(() => {
     if (state.mode !== 'live') return undefined;
-    const controller = new AbortController();
-    setState((current) => ({ ...current, networkLoading: true }));
-    const timer = setTimeout(async () => {
+    let stopped = false;
+    let busy = false;
+    let controller;
+    const loadNetwork = async () => {
+      if (busy || stopped) return;
+      busy = true;
+      controller = new AbortController();
+      const hour = networkHourRef.current;
+      setState((current) => ({ ...current, networkLoading: true }));
       try {
-        const [network, impact] = await Promise.all([apiAdapter.network(networkHour, controller.signal), apiAdapter.impact(networkHour, controller.signal)]);
-        if (!controller.signal.aborted) setState((current) => ({ ...current, network, impact, networkLoading: false }));
+        const [network, impact] = await Promise.all([apiAdapter.network(hour, controller.signal), apiAdapter.impact(hour, controller.signal)]);
+        if (!stopped) setState((current) => ({ ...current, network, impact, impactHour: hour, networkLoading: false, error: '' }));
       } catch (error) {
-        if (!controller.signal.aborted) setState((current) => ({ ...current, networkLoading: false, error: error.message || 'Network data unavailable.' }));
-      }
-    }, 100);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [state.mode, networkHour, state.rev]);
+        if (!stopped) setState((current) => ({ ...current, networkLoading: false, error: error.message || 'Network data unavailable.' }));
+      } finally { busy = false; }
+    };
+    loadNetwork();
+    const timer = setInterval(loadNetwork, 1000);
+    return () => { stopped = true; clearInterval(timer); controller?.abort(); };
+  }, [state.mode]);
 
   const setClock = async (update) => { const clock = await apiAdapter.setClock(update); await refresh(clock); return clock; };
   return { ...state, refresh, setClock, api: apiAdapter };
