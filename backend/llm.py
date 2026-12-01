@@ -117,44 +117,94 @@ class OffLLM:
 
 
 class GeminiLLM:
-    """Google Gemini through the google-genai SDK's Interactions API (JSON schema output)."""
+    """Google Gemini through the google-genai SDK's Interactions API (JSON schema output).
+
+    Never lets the app hang (measured: under rate limiting the SDK kept retrying inside one
+    call and ignored its own timeout):
+    - each attempt runs in a daemon thread with a hard deadline (``timeout_s``); a call that
+      has not answered by then counts as failed, and the thread cannot block shutdown
+    - the SDK's own retries are switched off; ours are ``attempts`` with a short back-off
+    - after a timeout or a rate-limit error the model "cools down" for ``cooldown_s``:
+      ``available`` is False, so every caller falls back to rules / templates at once
+    """
     provider = "gemini"
 
-    def __init__(self, model: str, api_key: str, cache: JsonCache | None = None, timeout_s: float = 30.0,
-                 attempts: int = 3, backoff_s: float = 1.0):
-        from google import genai  # imported here so the app runs without the SDK when LLM_PROVIDER=off
-
+    def __init__(self, model: str, api_key: str, cache: JsonCache | None = None, timeout_s: float = 10.0,
+                 attempts: int = 2, backoff_s: float = 1.0, cooldown_s: float = 60.0):
         self.model = model
-        self.available = True
         self.cache = cache or JsonCache(None)
-        self.timeout_s = timeout_s
-        self.attempts, self.backoff_s = attempts, backoff_s
-        self._client = genai.Client(api_key=api_key)
+        self.timeout_s, self.attempts, self.backoff_s, self.cooldown_s = timeout_s, attempts, backoff_s, cooldown_s
+        self._down_until = 0.0
+        self.last_error: str | None = None
+        self._client = None
+        if api_key:
+            from google import genai  # imported here so the app runs without the SDK when LLM_PROVIDER=off
+            from google.genai import types
+
+            self._client = genai.Client(api_key=api_key, http_options=types.HttpOptions(
+                timeout=int(timeout_s * 1000), retry_options=types.HttpRetryOptions(attempts=1)))
+
+    @property
+    def available(self) -> bool:
+        return time.monotonic() >= self._down_until
+
+    def _send(self, system: str, data: dict[str, Any], schema: dict[str, Any]) -> str:
+        """One raw request; returns the model's text. Replaced by fakes in tests."""
+        interaction = self._client.interactions.create(
+            model=self.model,
+            system_instruction=system,
+            input=json.dumps(data, ensure_ascii=False),  # untrusted text travels as quoted JSON data
+            response_format={"type": "text", "mime_type": "application/json", "schema": schema},
+            store=False,
+            timeout=self.timeout_s,
+        )
+        return interaction.output_text or ""
+
+    def _with_deadline(self, system, data, schema) -> str:
+        box: dict[str, Any] = {}
+        done = threading.Event()
+
+        def run():
+            try:
+                box["text"] = self._send(system, data, schema)
+            except Exception as e:  # handed to the caller below
+                box["error"] = e
+            finally:
+                done.set()
+
+        threading.Thread(target=run, daemon=True, name="gemini-call").start()
+        if not done.wait(self.timeout_s):
+            raise TimeoutError(f"no answer within {self.timeout_s:g} s")
+        if "error" in box:
+            raise box["error"]
+        return box["text"]
+
+    def _cool_down(self, why: str) -> None:
+        self._down_until = time.monotonic() + self.cooldown_s
+        self.last_error = why
 
     def json(self, task: str, system: str, data: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
         k = JsonCache.key(self.provider, self.model, task, system, data, schema)
         hit = self.cache.get(k)
         if hit is not None:
             return hit
-        last: Exception | None = None
-        for attempt in range(self.attempts):  # transient errors (rate limit, timeout) are common under load
+        if not self.available:
+            raise LLMError(f"LLM cooling down after: {self.last_error}")
+        result: Any = None
+        last = "no attempt made"
+        for attempt in range(self.attempts):
             try:
-                interaction = self._client.interactions.create(
-                    model=self.model,
-                    system_instruction=system,
-                    input=json.dumps(data, ensure_ascii=False),  # untrusted text travels as quoted JSON data
-                    response_format={"type": "text", "mime_type": "application/json", "schema": schema},
-                    store=False,
-                    timeout=self.timeout_s,
-                )
-                result = json.loads(interaction.output_text or "")
+                result = json.loads(self._with_deadline(system, data, schema))
                 break
-            except Exception as e:  # network, quota, safety block, bad JSON: retry, then the caller falls back
-                last = e
+            except Exception as e:  # timeout, quota, network, safety block, bad JSON
+                last = f"{type(e).__name__}: {e}"
+                if isinstance(e, TimeoutError) or "429" in last or "RESOURCE_EXHAUSTED" in last.upper():
+                    self._cool_down(last[:200])
+                    break  # waiting again would only make the user wait longer
                 if attempt + 1 < self.attempts:
                     time.sleep(self.backoff_s * (2 ** attempt))
-        else:
-            raise LLMError(f"{type(last).__name__}: {last}") from None
+        if result is None:
+            raise LLMError(last)
         if not isinstance(result, dict):
             raise LLMError("model did not return a JSON object")
         self.cache.put(k, result)
