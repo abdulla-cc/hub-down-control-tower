@@ -32,6 +32,16 @@ class Processed:
     def needs_review(self) -> bool:
         return bool(self.review_reasons)
 
+    def entities(self, cfg: NoticeConfig) -> dict[str, list]:
+        """Tag entities (contract §6.2): hubs named or affected, lanes one per direction,
+        accounts mentioned or implied by a shipment id (shipments.csv lookup)."""
+        ex = self.extraction
+        lanes = list(dict.fromkeys((c.origin, c.dest, c.mode) for c in ex.candidates if c.kind == "cancellation"))
+        hubs = set(ex.hubs) | {c.hub for c in ex.candidates if c.hub} | {h for o, d, _ in lanes for h in (o, d)}
+        accounts = set(ex.accounts) | {cfg.shipment_accounts[s] for s in ex.shipments if s in cfg.shipment_accounts}
+        return {"hubs": sorted(hubs), "lanes": sorted(list(x) for x in lanes), "shipments": sorted(ex.shipments),
+                "accounts": sorted(accounts), "notices": sorted(ex.notices)}
+
 
 @dataclass
 class PipelineResult:

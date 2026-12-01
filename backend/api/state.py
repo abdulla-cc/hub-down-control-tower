@@ -190,14 +190,12 @@ class AppState:
     # ------------------------------------------------------------------ emails
     def tag_for(self, e: RawEmail) -> m.EmailTag:
         p = self.processed(e.email_id)
-        ex = p.extraction
-        lanes = list(dict.fromkeys((c.origin, c.dest, c.mode) for c in ex.candidates if c.kind == "cancellation"))
-        hubs = list(dict.fromkeys(ex.hubs + [c.hub for c in ex.candidates if c.hub]))
+        ent = p.entities(self.ncfg)
         return m.EmailTag(
             category=p.category, trust=p.trust.trust, trust_reason=p.trust.reason,
             trust_rule=m.Citation(doc_id=p.trust.rule.doc_id, section=p.trust.rule.section),
-            entities=m.Entities(hubs=hubs, lanes=[m.Lane(origin=o, dest=d, mode=md) for o, d, md in lanes],
-                                shipments=ex.shipments, accounts=ex.accounts, notices=ex.notices),
+            entities=m.Entities(hubs=ent["hubs"], lanes=[m.Lane(origin=o, dest=d, mode=md) for o, d, md in ent["lanes"]],
+                                shipments=ent["shipments"], accounts=ent["accounts"], notices=ent["notices"]),
             urgency=p.urgency, flags=[f for f in p.flags if f in m.EmailFlag.__args__],
             category_by=p.category_by, extraction_by="rules",
             needs_review=p.needs_review, review_reasons=p.review_reasons,

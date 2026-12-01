@@ -36,6 +36,11 @@ class Event:
     replaced_by: str | None = None
     open_ended: bool = False
     history: list[dict] = field(default_factory=list)  # {email_id, change, at_h, note}
+    stated_to_h: float | None = None  # end as the source notice stated it, before extensions
+
+    def __post_init__(self) -> None:
+        if self.stated_to_h is None:
+            self.stated_to_h = self.to_h
 
     @property
     def key(self) -> tuple:

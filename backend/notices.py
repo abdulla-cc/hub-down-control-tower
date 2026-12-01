@@ -76,6 +76,7 @@ class NoticeConfig:
     corridors: dict[str, tuple[tuple[str, str], ...]]  # "corridor alpha" -> pairs
     amount_words: tuple[tuple[str, float], ...]  # longest phrase first
     zones: frozenset[str]
+    shipment_accounts: dict[str, str] = field(default_factory=dict)  # S0202 -> A00 (shipments.csv)
 
     @classmethod
     def build(cls, rules: Rules, network: Network) -> NoticeConfig:
@@ -99,6 +100,7 @@ class NoticeConfig:
             corridors={c.name.lower(): c.city_pairs for c in network.corridors},
             amount_words=tuple(sorted(((k.lower(), float(v)) for k, v in words.items()), key=lambda kv: -len(kv[0]))),
             zones=frozenset(cfg_time.zones),
+            shipment_accounts={s.shipment_id: s.account for s in network.shipments.values()},
         )
 
 
