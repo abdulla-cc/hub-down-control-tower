@@ -359,8 +359,23 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
     # ------------------------------------------------------------------ 5.18 chat
     @api.post("/chat", response_model=m.ChatAnswer, responses={400: errors})
     def chat(req: m.ChatRequest):
-        return m.ChatAnswer(answer="Ask the Tower is not built yet (Phase 7). Not found.", not_found=True,
-                            composed_by="fallback")
+        ctx = req.context or m.ChatContext()
+        ans = state.tower().ask(req.question, context_shipment=ctx.shipment_id, context_email=ctx.email_id)
+        if ans.reported_to_security:
+            state.report_chat(req.question, ans.refusal_reason or "hostile instruction in a chat question")
+        return m.ChatAnswer(
+            answer=ans.answer,
+            citations=[m.Passage(doc_id=c.doc_id, section=c.section, email_id=c.email_id, passage=c.text,
+                                 score=round(c.score, 3)) for c in ans.citations],
+            used_version=ans.used_version,
+            replaced_versions=[m.ReplacedVersion(**r) for r in ans.replaced_versions],
+            refused=ans.refused, refusal_reason=ans.refusal_reason, reported_to_security=ans.reported_to_security,
+            not_found=ans.not_found,
+            plan_refs=m.PlanRefs(shipment_ids=ans.shipment_ids, leg_ids=ans.leg_ids,
+                                 action_ids=[x.action_id for x in state.actions.values()
+                                             if set(ans.shipment_ids) & set(x.shipment_ids)][:20]),
+            composed_by=ans.composed_by,
+        )
 
     # ------------------------------------------------------------------ 5.19 export
     @api.post("/export", response_model=m.ExportResult)
