@@ -16,6 +16,7 @@ and Ask the Tower (Phase 7). Pure: build once, search many times; rebuild after 
 
 from __future__ import annotations
 
+import difflib
 import math
 import re
 from dataclasses import dataclass, field
@@ -35,11 +36,17 @@ _STATUS_ORDER = {CURRENT: 0, SUPERSEDED: 1, OUTDATED: 2, HISTORICAL: 3}
 # Abbreviations the documents and the duty desk use interchangeably; both forms are indexed.
 EXPANSIONS = {
     "dg": "dangerous goods", "ka": "key account", "kac": "key account contract", "hkg": "hong kong",
-    "eta": "arrival", "approvals": "approval", "ext": "extension",
+    "eta": "arrival", "approvals": "approval", "approve": "approval", "approved": "approval", "ext": "extension",
+    # duty-desk shorthand seen in chat-style questions
+    "acct": "account", "accts": "account", "mgr": "manager", "req": "request", "hrs": "hour", "hr": "hour",
+    "chem": "chemical", "lux": "luxury", "med": "medical", "nite": "night", "info": "information",
+    "tmrw": "tomorrow", "tmr": "tomorrow", "tdy": "today", "2day": "today", "pct": "percent",
 }
 _STOP = set("a an the of to in on at for by is are be was were it its this that and or as with from can may "
             "do does did we our you your i my me what which who whom how when where why will would should "
-            "there their they them not no any all each per than then into about".split())
+            "there their they them not no any all each per than then into about "
+            "whats pls please u ur rn ok okay hi hey thx thanks tell".split())
+_ID = re.compile(r"^(?:[sneda]\d{2,4}|l\d{4})$")  # shipment, notice, email, drop-in, account, leg ids
 
 
 @dataclass(frozen=True)
@@ -185,6 +192,10 @@ def tokenize(text: str) -> list[str]:
             continue
         if len(t) > 4 and t.endswith("s") and not t.endswith("ss"):
             t = t[:-1]
+        if len(t) > 6 and t.endswith("ed"):
+            t = t[:-2]
+        elif len(t) > 6 and t.endswith("ery"):
+            t = t[:-1]
         out.append(t)
         if t in EXPANSIONS:
             out += [w for w in EXPANSIONS[t].split() if w not in _STOP]
@@ -210,13 +221,40 @@ class Index:
         self._tokens = [tokenize(f"{p.title} {p.text}") for p in passages]
         self._bm25 = BM25Okapi(self._tokens)
         self._by_pid = {p.pid: i for i, p in enumerate(passages)}
+        self.vocab = {t for toks in self._tokens for t in toks}
+        self._vocab_list = sorted(self.vocab)
+        # place names are entities, not the topic: "weather in Kuala Lumpur" must not look answered
+        # just because a name table mentions Kuala Lumpur (see coverage)
+        self._places = {t for p in passages if p.kind == "alias" and p.doc_id == "hub_aliases.csv"
+                        for t in tokenize(p.text.split(". Local")[0])}
+        self._fix: dict[str, str] = {}
+
+    def _correct(self, token: str) -> str:
+        """Spelling correction against the index's own vocabulary ('approvls' -> 'approval').
+        Only for unknown words of 4+ letters, never for ids or numbers."""
+        if token in self.vocab or len(token) < 4 or not token.isalpha() or _ID.match(token):
+            return token
+        if token not in self._fix:
+            close = difflib.get_close_matches(token, self._vocab_list, n=1, cutoff=0.8)
+            self._fix[token] = close[0] if close else token
+        return self._fix[token]
+
+    def query_tokens(self, query: str) -> list[str]:
+        out = []
+        for t in tokenize(query):
+            fixed = self._correct(t)
+            out.append(fixed)
+            if fixed != t and fixed in EXPANSIONS:
+                out += [w for w in EXPANSIONS[fixed].split() if w not in _STOP]
+        return out
 
     def coverage(self, query: str, passage: Passage) -> float:
-        q = set(tokenize(query))
-        return len(q & set(self._tokens[self._by_pid[passage.pid]])) / len(q) if q else 0.0
+        q = set(self.query_tokens(query))
+        topic = (q - self._places) or q
+        return len(topic & set(self._tokens[self._by_pid[passage.pid]])) / len(topic) if topic else 0.0
 
     def scores(self, query: str) -> list[Hit]:
-        q = tokenize(query)
+        q = self.query_tokens(query)
         if not q:
             return []
         raw = self._bm25.get_scores(q)

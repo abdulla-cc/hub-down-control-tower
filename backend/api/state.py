@@ -21,6 +21,7 @@ from typing import Callable, ClassVar
 from backend.api import models as m
 from backend.actions import ActionSpec, build_actions
 from backend.autonomy import AutonomyPolicy, Decision
+from backend.chat import Tower
 from backend.emails import EmailParseError, RawEmail, load_inbox, parse_eml
 from backend.events import Event, export_events
 from backend.llm import LLM, OffLLM
@@ -37,7 +38,6 @@ ALLOWED_SPEEDS = (1, 5, 20, 60)
 FEED_LIMIT = 1000
 
 PLACEHOLDER_ENDPOINTS = [
-    "POST /chat (Phase 7)",
     "POST /releases (501, Phase 6)", "GET /stream (501, optional)",
 ]
 
@@ -460,6 +460,28 @@ class AppState:
             if a.approval.required and a.type != "approval_request":  # BA #7: raised automatically (L3)
                 self._raise_approval(key, a)
         return a, routing_id
+
+    # ------------------------------------------------------------------ Ask the Tower (Phase 7)
+    def tower(self) -> Tower:
+        return Tower(self.rules, self.network, self.index, self.plan, self.result, self.llm, self.ncfg, self.cfg)
+
+    def report_chat(self, question: str, reason: str) -> str:
+        """A hostile chat question is reported like a suspicious email (L3, BA #3)."""
+        import hashlib
+        key = "chat:" + hashlib.sha1(question.encode()).hexdigest()[:10]
+        with self.lock:
+            if key not in self._raised:
+                self._raised[key] = ActionSpec(
+                    key=key, type="escalation", about="security", route_to="security_desk",
+                    title="Report to the Hub Security Desk (suspected): hostile instruction in Ask the Tower",
+                    summary=reason + " Refused; original text attached.",
+                    draft_message=f"A user asked Ask the Tower: \"{question}\". Refused (NHT-1.4 §9).",
+                    rule_citations=[{"doc_id": "NHT-1.4", "section": "§9", "passage": reason}],
+                )
+                a = self._make_action(self._raised[key])
+                self.actions[a.action_id] = a
+                self._decide(a.action_id, "accepted", by="system (L3)", reason=None)
+        return self._ids[key]
 
     def _raise_approval(self, parent_key: str, parent: m.Action) -> None:
         spec = ActionSpec(

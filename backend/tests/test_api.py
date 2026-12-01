@@ -205,7 +205,7 @@ def test_shipments(client):
 
 def test_chat_export_stubs_and_501(client, tmp_path):
     c = client.post(API_PREFIX + "/chat", json={"question": "May S1760 wait 8 h at SIN?"}).json()
-    assert c["not_found"] and c["composed_by"] == "fallback"
+    assert not c["not_found"] and "6 h" in c["answer"] and c["citations"]  # real answer (Phase 7)
     assert client.post(API_PREFIX + "/chat", json={"question": ""}).status_code == 400
     e = client.post(API_PREFIX + "/export").json()
     assert [f["path"] for f in e["files"]] == ["outputs/plan.csv", "outputs/approvals.csv", "outputs/events.json"]
