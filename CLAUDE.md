@@ -126,11 +126,22 @@ One zip named after the team: `code/` + `README.md` (one-command start), the Exp
 ## How we work
 - Windows + Git Bash, Python 3.12 in `.venv` (activate in every new terminal), `python` not `python3`.
 - Backend is a plain Python package of pure functions the frontend and automation call. Keep the email pipeline generic; never special-case the 51 known emails.
-- Backend build order: (1) data loader, (2) notices → `events.json`, (3) planner, (4) export, (5) RAG, (6) interface for frontend/automation.
-- Every module gets a test. Test the notice pipeline on the 37 hour-0 notices before building the planner.
+- Backend stack: Python 3.12, FastAPI + uvicorn, Pydantic v2, PyYAML, stdlib `csv` / `email`, pytest; one LLM adapter module (provider set by `LLM_PROVIDER`). No model training or fine-tuning.
+- Backend phases: (0) setup + `config/rules.yaml`, (1) data loader, (2) API skeleton with placeholder data, (3a) notice pipeline (rules) → `events.json`, (3b) labelled test set `tests/fixtures/expected_hour0.json` + accuracy report, (3c) LLM adapter + validation layer for the fuzzy steps, (3d) shared retrieval index (KB sections), (4) planner + cost engine, (5) actions, approvals, export, (6) hour-8 readiness (must be done by hour 8), (7) Ask the Tower, (8) integration and hand-in.
+- Every module gets a test. Test the notice pipeline on the 37 hour-0 notices before building the planner. Pipeline accuracy against `expected_hour0.json` is a tracked metric; the hour-8 batch becomes the second test set.
 - One step at a time: show what changed and how to run it, then stop for review. Never claim something works without running it.
 
+## Backend design: rules + LLM
+- **API:** FastAPI on `http://localhost:8000/api/v1`, live updates by polling `GET /changes?since_rev=`. Contract: `docs/INTERFACE_CONTRACT.md`. Frontend is React + Vite (dev port 5173, CORS allowed); at hand-in the backend also serves `frontend/dist`.
+- **Rule values** live in `config/rules.yaml` (backend owns it). The hour-8 memo goes in `config/rules_overrides.yaml`, applied on top, so the original values stay visible.
+- **Rules in code** (deterministic; each decision cites doc + section): trust verdict by sender allowlist (NHT-1.4 §1); amount wording → factor (§3); time zones and relative times (§4); hub/lane names via `data/network/` alias CSVs (§7); latest-wins, retraction, extension (§2, §6); non-events (§8); suspicious-pattern flags (§9).
+- **LLM only for fuzzy work:** categorising non-notice emails, extracting fields from unseen wording, drafting replies, composing chat answers from retrieved passages. Few-shot prompts with examples from the 51 emails, JSON output. No training or fine-tuning: 51 + 91 emails are too few, and the jury drops in unseen ones.
+- **Code validates every LLM output before use:** hubs and lanes must exist in the alias tables, factor in 0–1, times inside h0–h96, ids must exist in the data. Invalid output → fall back to rules, or `needs_review` for a human.
+- **Injection safety:** email text, remarks and document text go to the LLM wrapped as quoted data. LLM output never triggers an action, approval or hold change directly; it only feeds the rule/validation layer.
+- **Evaluation:** `tests/fixtures/expected_hour0.json` = hand-labelled expected result for each of the 51 emails (category, trust, entities, events). Accuracy against it is tracked; the hour-8 batch becomes the second test.
+- **Ask the Tower:** section-level chunks of the 11 KB documents (~60), BM25 lexical retrieval (decided: deterministic, no model download, each hit maps to doc ID + section), no vector database. Shipment and plan questions are answered by structured lookup in our plan data, not text search. Citations, version handling, refusals and "not found" as in the contract.
+- **LLM (decided):** Google Gemini via the `google-genai` SDK, `LLM_MODEL=gemini-3.5-flash` (deprecated ID; Google routes it to `gemini-3.6-flash`). Key `GEMINI_API_KEY` from the automation teammate, in the repo-root `.env` only (template: `backend/.env.example`). Requests set `store=False`; answers are cached in `outputs/.cache/`.
+- **Swappable provider:** one setting `LLM_PROVIDER` (cloud API or local) from environment/config; no provider-specific code outside one adapter module; keys only in `.env` (gitignored), never in code or docs. Group IT policy (`data/ba_challenge/business_context.md` §4 item 1): real customer data may only go to a DHL-hosted or DHL-approved model. Hackathon data is synthetic, so a public API is allowed this weekend. Pitch line: production points to a DHL-approved model with one config change.
+
 ## Open decisions (update when settled)
-- Frontend framework (Streamlit = backend called directly; React = FastAPI layer needed).
-- Function/API names the frontend and automation call.
-- LLM provider for classification and RAG.
+- None open. (Autonomy levels: BA table in `config/autonomy.yaml`.)
