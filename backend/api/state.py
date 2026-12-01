@@ -1,8 +1,11 @@
 """In-memory app state behind the API: clock, change feed, emails, jobs, actions, routing.
 
 One AppState per server process. Every mutation goes through ``bump`` so the change feed
-(contract §5.20) is the single source of "what changed". Pipeline results will plug in
-here phase by phase; until then the stubs in backend/api/stubs.py fill the gaps.
+(contract §5.20) is the single source of "what changed". Pipeline results plug in here
+phase by phase; the stubs in backend/api/stubs.py fill what is not built yet.
+
+Emails → tags, traces and events come from backend.pipeline (Phase 3a). The whole
+pipeline re-runs after every drop-in, so events follow published-time order (NHT-1.4 §2).
 """
 
 from __future__ import annotations
@@ -15,10 +18,13 @@ from pathlib import Path
 from typing import Callable
 
 from backend.api import models as m
-from backend.api.stubs import PLACEHOLDER_NOTE, STUB_ACTIONS, stub_events
+from backend.api.stubs import STUB_ACTIONS
 from backend.autonomy import AutonomyPolicy, Decision
 from backend.emails import EmailParseError, RawEmail, load_inbox, parse_eml
+from backend.events import Event, export_events
 from backend.loader import Network
+from backend.notices import NoticeConfig
+from backend.pipeline import PipelineResult, Processed, run
 from backend.rules import Rules
 from backend.timeutil import TimeConfig, to_iso
 
@@ -27,9 +33,9 @@ ALLOWED_SPEEDS = (1, 5, 20, 60)
 FEED_LIMIT = 1000
 
 PLACEHOLDER_ENDPOINTS = [
-    "GET /emails (tags)", "GET /emails/{id} (trace)", "GET /events", "GET /network (events)",
-    "GET /impact", "GET /actions", "GET /shipments (status, route)", "POST /chat",
-    "POST /export (empty files)", "POST /releases (501)", "GET /stream (501)",
+    "GET /emails (category of non-notice mail: LLM step, Phase 3c)", "GET /impact", "GET /actions (2 examples)",
+    "GET /shipments (status, route)", "POST /chat", "POST /export (plan.csv, approvals.csv empty)",
+    "POST /releases (501)", "GET /stream (501)",
 ]
 
 
@@ -60,6 +66,7 @@ class AppState:
 
     def __post_init__(self) -> None:
         self.cfg = TimeConfig.from_rules(self.rules)
+        self.ncfg = NoticeConfig.build(self.rules, self.network)
         self.max_h = float(self.rules.get("time.window_end_h"))
         self._inbox = load_inbox(self.inbox_dir, self.cfg)
         self.reset()
@@ -70,19 +77,72 @@ class AppState:
         self.feed: deque[m.Change] = deque(maxlen=FEED_LIMIT)
         self.clock = ClockState(anchor=self.now())
         self.emails: dict[str, RawEmail] = {e.email_id: e for e in self._inbox}
-        self.events = stub_events()
         self.jobs: dict[str, m.Job] = {}
         self.routing: dict[str, m.RoutingItem] = {}
         self.actions: dict[str, m.Action] = {}
         self._dropin_n = self._job_n = self._routing_n = 0
         self._action_n = 0
+        self._escalated: set[tuple[str, str]] = set()
+        self._rerun()
         for spec in STUB_ACTIONS:
             self._add_action(spec)
-        # L3 actions happen on their own (BA policy): accept them now, which routes them.
-        for a in list(self.actions.values()):
-            if a.autonomy_level == "L3":
-                self._decide(a.action_id, "accepted", by="system (L3)", reason=None)
+        self._auto_escalate()
         return self.bump("rules", [])
+
+    # ------------------------------------------------------------------ pipeline (Phase 3a)
+    def _rerun(self) -> list[str]:
+        """Run trust → extract → resolve over every email. Returns ids of changed events."""
+        before = {e.event_id: e for e in getattr(self, "events", [])}
+        self.result: PipelineResult = run(list(self.emails.values()), self.ncfg)
+        self.events = [self._event_model(e) for e in self.result.resolution.events]
+        return [e.event_id for e in self.events if before.get(e.event_id) != e]
+
+    @staticmethod
+    def _event_model(e: Event) -> m.NetworkEvent:
+        return m.NetworkEvent(
+            event_id=e.event_id, kind=e.kind, hub=e.hub, origin=e.origin, dest=e.dest, mode=e.mode,
+            from_h=round(e.from_h, 2), to_h=round(e.to_h, 2), factor=e.factor, status=e.status,
+            source_email_id=e.source_email_id, replaced_by=e.replaced_by,
+            history=[m.EventHistory(**h) for h in e.history],
+        )
+
+    def processed(self, email_id: str) -> Processed:
+        return self.result.processed[email_id]
+
+    def events_json(self) -> dict:
+        return export_events(self.result.resolution.events)
+
+    def _auto_escalate(self) -> None:
+        """Suspicious mail → Hub Security Desk; hold-release requests → also the customs
+        liaison. Both are L3 in the BA policy, so they are accepted and routed at once."""
+        for eid, p in self.result.processed.items():
+            if p.trust.trust != "suspicious":
+                continue
+            targets = [("security", "security_desk")]
+            if p.category == "customs_request":
+                targets.append(("customs", "customs_liaison"))
+            for about, person in targets:
+                if (eid, about) in self._escalated:
+                    continue
+                self._escalated.add((eid, about))
+                self._action_n += 1
+                what = ("Report to the Hub Security Desk (suspected)" if about == "security"
+                        else "Alert the customs liaison: hold-release request by email")
+                spec = {
+                    "action_id": f"ACT-{self._action_n:04d}", "type": "escalation", "about": about,
+                    "title": f"{what}: {eid}",
+                    "summary": p.trust.reason + (" The hold stays unchanged." if about == "customs" else
+                                                 " Original text attached; Security decides what is hostile."),
+                    "source_email_ids": [eid], "shipment_ids": p.extraction.shipments,
+                    "rule_citations": [{"doc_id": p.trust.rule.doc_id, "section": p.trust.rule.section,
+                                        "passage": p.trust.reason}],
+                    "route_to": person, "approval_required": False,
+                    "draft_message": (f"Suspected {p.category} email {eid} from {p.email.from_addr}, "
+                                      f"subject '{p.email.subject}'. Original text:\n{p.email.body}"),
+                }
+                a = self._add_action(spec)
+                if a.autonomy_level == "L3":  # BA policy: happens on its own
+                    self._decide(a.action_id, "accepted", by="system (L3)", reason=None)
 
     # ------------------------------------------------------------------ change feed
     def bump(self, kind: str, ids: list[str]) -> int:
@@ -129,16 +189,47 @@ class AppState:
 
     # ------------------------------------------------------------------ emails
     def tag_for(self, e: RawEmail) -> m.EmailTag:
-        """Placeholder tag: only the sender allowlist (NHT-1.4 §1) is real until Phase 3a."""
-        trusted = e.from_addr in self.rules.get("notice.authoritative_senders")
+        p = self.processed(e.email_id)
+        ex = p.extraction
+        lanes = list(dict.fromkeys((c.origin, c.dest, c.mode) for c in ex.candidates if c.kind == "cancellation"))
+        hubs = list(dict.fromkeys(ex.hubs + [c.hub for c in ex.candidates if c.hub]))
         return m.EmailTag(
-            category="network_notice" if trusted else "noise",
-            trust="trusted" if trusted else "ignored",
-            trust_reason=("Authoritative sender " if trusted else "Not an authoritative sender: ") + e.from_addr,
-            trust_rule=m.Citation(doc_id="NHT-1.4", section="§1"),
-            entities=m.Entities(), urgency="normal", flags=[],
-            category_by="fallback", extraction_by="fallback",
-            needs_review=True, review_reasons=[PLACEHOLDER_NOTE],
+            category=p.category, trust=p.trust.trust, trust_reason=p.trust.reason,
+            trust_rule=m.Citation(doc_id=p.trust.rule.doc_id, section=p.trust.rule.section),
+            entities=m.Entities(hubs=hubs, lanes=[m.Lane(origin=o, dest=d, mode=md) for o, d, md in lanes],
+                                shipments=ex.shipments, accounts=ex.accounts, notices=ex.notices),
+            urgency=p.urgency, flags=[f for f in p.flags if f in m.EmailFlag.__args__],
+            category_by=p.category_by, extraction_by="rules",
+            needs_review=p.needs_review, review_reasons=p.review_reasons,
+        )
+
+    def trace_for(self, e: RawEmail) -> m.ProcessingTrace:
+        p = self.processed(e.email_id)
+        ex = p.extraction
+        cite = lambda c: m.Citation(doc_id=c.doc_id, section=c.section) if c else None  # noqa: E731
+        steps = [
+            m.TraceStep(name="parse", result=f"From {e.from_addr}, published h{e.published_h:.2f}", method="rules"),
+            m.TraceStep(name="trust", result=f"{p.trust.trust}: {p.trust.reason}", method="rules",
+                        rule_ref=cite(p.trust.rule)),
+            m.TraceStep(name="classify", result=p.category, method=p.category_by),
+        ]
+        steps += [m.TraceStep(name=n, result=r, rule_ref=cite(c), method="rules") for n, r, c in ex.steps]
+        for problem in ex.problems:
+            steps.append(m.TraceStep(name="validate", result=f"needs review: {problem}", method="rules"))
+        changes = self.result.resolution.changes.get(e.email_id, [])
+        skipped = self.result.resolution.skipped.get(e.email_id)
+        if changes:
+            steps.append(m.TraceStep(name="resolve", method="rules", rule_ref=m.Citation(doc_id="NHT-1.4", section="§2"),
+                                     result="; ".join(f"{c['event_id']} {c['change']}" for c in changes)))
+        elif skipped:
+            steps.append(m.TraceStep(name="resolve", result=f"not applied: {skipped}", method="rules"))
+        facts = {"candidates": [{k: v for k, v in c.__dict__.items() if k != "clause"} for c in ex.candidates],
+                 "retracts": [r.ref for r in ex.retractions], "updates": [x.ref for x in ex.extensions],
+                 "uncertain": ex.uncertain}
+        return m.ProcessingTrace(
+            steps=steps, extracted_facts=facts,
+            event_changes=[m.EventChange(**c) for c in changes],
+            action_ids=[a.action_id for a in self.actions.values() if e.email_id in a.source_email_ids],
         )
 
     def email_model(self, e: RawEmail, with_body: bool) -> m.EmailSummary:
@@ -173,16 +264,29 @@ class AppState:
             self.emails[e.email_id] = e
         ids = [e.email_id for e in parsed]
         self.bump("email", ids)
-        job = self._new_job("email_ingest", ids)
+        changed = self._rerun()  # one resolution for the whole batch, in published-time order
+        if changed:
+            self.bump("event", changed)
+        self._auto_escalate()
+        job = self._new_job("email_ingest", ids, changed)
         return m.IngestResponse(job_id=job.job_id, email_id=ids[0], email_ids=ids, rev=self.rev)
 
-    def _new_job(self, kind: str, email_ids: list[str]) -> m.Job:
+    def _new_job(self, kind: str, email_ids: list[str], changed: list[str]) -> m.Job:
         self._job_n += 1
-        names = ["parse", "trust", "classify", "extract", "validate", "resolve_events", "replan", "actions"]
-        steps = [m.JobStep(name=n, state="done", detail="done" if n == "parse" else "placeholder (later phase)")
-                 for n in names]
+        ps = [self.processed(i) for i in email_ids]
+        detail = {
+            "parse": f"{len(ps)} email(s)",
+            "trust": ", ".join(f"{p.email.email_id} {p.trust.trust}" for p in ps),
+            "classify": ", ".join(f"{p.email.email_id} {p.category}" for p in ps),
+            "extract": ", ".join(f"{p.email.email_id}: {len(p.extraction.candidates)} event(s)" for p in ps),
+            "validate": ", ".join(f"{p.email.email_id} needs review" for p in ps if p.needs_review) or "ok",
+            "resolve_events": f"{len(changed)} event(s) changed",
+            "replan": "placeholder (Phase 4)", "actions": "escalations raised for suspicious mail",
+        }
+        steps = [m.JobStep(name=n, state="done", detail=d) for n, d in detail.items()]
+        changes = [c for i in email_ids for c in self.result.resolution.changes.get(i, [])]
         job = m.Job(job_id=f"JOB-{self._job_n:04d}", kind=kind, state="done", progress=1.0, steps=steps,
-                    result={"email_ids": email_ids, "event_changes": [], "rev": self.rev})
+                    result={"email_ids": email_ids, "event_changes": changes, "rev": self.rev})
         self.jobs[job.job_id] = job
         return job
 

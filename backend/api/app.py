@@ -150,11 +150,7 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
             e = state.get_email(email_id)
         except NotFound as ex:
             raise _err(404, "not_found", str(ex), email_id=email_id)
-        trace = m.ProcessingTrace(steps=[
-            m.TraceStep(name="parse", result=f"From {e.from_addr}, published h{e.published_h:.2f}", method="rules"),
-            m.TraceStep(name="trust", result=state.tag_for(e).trust, method="rules",
-                        rule_ref=m.Citation(doc_id="NHT-1.4", section="§1")),
-        ])
+        trace = state.trace_for(e)
         related = [ev for ev in state.events if any(h.email_id == email_id for h in ev.history)]
         acts = [m.ActionSummary(action_id=a.action_id, type=a.type, state=a.state, title=a.title)
                 for a in state.actions.values() if email_id in a.source_email_ids]
@@ -321,12 +317,14 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
         with (outputs_dir / "plan.csv").open("w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerow(["shipment_id", "step", "leg_id"])
         (outputs_dir / "approvals.csv").write_text("", encoding="utf-8")
-        (outputs_dir / "events.json").write_text(json.dumps({"hub_loss": [], "cancellations": []}), encoding="utf-8")
+        ev = state.events_json()  # real: every ingested email, whatever the clock (contract §5.19)
+        (outputs_dir / "events.json").write_text(json.dumps(ev, indent=2), encoding="utf-8")
         return m.ExportResult(
             files=[m.ExportFile(path="outputs/plan.csv", rows=0), m.ExportFile(path="outputs/approvals.csv", rows=0),
-                   m.ExportFile(path="outputs/events.json", hub_loss=0, cancellations=0)],
+                   m.ExportFile(path="outputs/events.json", hub_loss=len(ev["hub_loss"]),
+                                cancellations=len(ev["cancellations"]))],
             plan_rev=0, written_iso=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
-            warnings=["Placeholder: files are empty until the planner and export are built (Phases 4-5)."],
+            warnings=["plan.csv and approvals.csv stay empty until the planner and export are built (Phases 4-5)."],
         )
 
     # ------------------------------------------------------------------ 5.20–5.22 changes, stream, releases
