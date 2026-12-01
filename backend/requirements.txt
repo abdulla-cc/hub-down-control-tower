@@ -5,4 +5,5 @@ pydantic==2.14.4
 pyyaml==6.0.4
 rank-bm25==0.2.2     # lexical retrieval candidate (open decision)
 pytest==9.2.0
+python-multipart==0.0.34   # .eml uploads (POST /emails/ingest)
 httpx==0.29.0         # FastAPI TestClient
