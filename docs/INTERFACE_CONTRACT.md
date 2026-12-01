@@ -1,6 +1,6 @@
 # Control Tower Interface Contract
 
-**Version 0.1.1** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
+**Version 0.1.2** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
 Read this file and you can build your part without asking the backend. If something is missing, add it to §12 Open questions and ping Abdalla.
 
 ---
@@ -579,7 +579,7 @@ Accepted actions waiting to be handed to a person (automation). Response: `{ "re
 
 ### 5.24 `POST /routing/{routing_id}/ack`
 Automation records what it did. Body: `{ "state": "handed_over" | "failed", "channel": "string", "note": "string" }`.
-`handed_over` = put in the person's queue as a **draft**. Nothing is ever sent in a person's name (§8).
+`handed_over` = the draft is in the person's outbox in the app. It records delivery of the draft only, not the person's decision. Nothing is ever sent in a person's name (§8).
 Response: the updated RoutingItem. Errors: `404`, `409` (already handed over).
 
 ### 5.25 `POST /admin/reset`
@@ -888,10 +888,10 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 | 2 | Polling interval OK at 1–2 s, or do you need `/stream` (SSE)? | Frontend | Polling for v0.1. |
 | 3 | Map: do you need hub coordinates? Not in `data/`. | Frontend | Frontend owns a small static coordinates file, or a graph layout without geography. |
 | 4 | Where do per-action autonomy levels come from? | BA + backend | **Decided (backend side):** BA policy → `config/autonomy.yaml`, read by backend at start; `Never` = blocked. Waiting on the BA's levels. |
-| 5 | Routing channel: where does automation put drafts (file, n8n, mock inbox)? | Automation | A local "outbox" view in the app; nothing leaves the machine. |
+| 5 | Routing channel: where does automation put drafts (file, n8n, mock inbox)? | Automation | **Decided:** a local outbox in the app. An accepted action appears there as a draft addressed to its target (e.g. an approval request to the duty manager). Once it is in that person's outbox, automation records `handed_over`. That records delivery of the draft only; the person's approval is a separate decision. Nothing leaves the machine. |
 | 6 | Exact NHT-1.4 section numbers in trust citations. | Backend | **Decided:** backend fills them in when the notice pipeline is built; examples here stay placeholders until then. |
 | 7 | Final `config/rules.yaml` key names. | Backend | **Decided:** §11 names are final; any rename needs a changelog entry. |
-| 8 | Does the hour-8 zip arrive as a file the automation watches for, or does a person upload it? | Automation | Both call `POST /releases`. |
+| 8 | Does the hour-8 zip arrive as a file the automation watches for, or does a person upload it? | Automation | **Decided:** manual upload first. A teammate selects `hour8_release.zip`, automation submits it to `POST /releases`, the app shows progress via `GET /jobs/{job_id}`. A watched folder may be added later and uses the same endpoint. |
 | 9 | Should the clock auto-advance when no one is watching? | Frontend | Server clock runs only when `playing: true`. |
 
 ---
@@ -902,3 +902,4 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 |---|---|---|
 | 0.1 | 2026-12-01 | First contract: 26 endpoints, 14 models, enums, automation rules, jury map, branch flow. |
 | 0.1.1 | 2026-12-01 | Backend questions settled: #4 autonomy levels from `config/autonomy.yaml` (backend side), #6 NHT-1.4 sections filled in with the notice pipeline, #7 §11 rule-key names final. No endpoint or field changes. |
+| 0.1.2 | 2026-12-01 | Automation questions settled: #5 local outbox, `handed_over` = draft delivered (not approved); #8 hour-8 zip by manual upload first, watched folder later via the same `POST /releases`. No endpoint or field changes. |
