@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.api.app import API_PREFIX, create_app
+from backend.llm import OffLLM
 from backend.loader import DATA_DIR
 from backend.tests.test_notices import EXPECTED_EVENTS
 
@@ -28,7 +29,7 @@ def fake():
 
 @pytest.fixture()
 def client(fake, tmp_path):
-    app = create_app(outputs_dir=tmp_path / "outputs", now=fake, serve_frontend=False)
+    app = create_app(outputs_dir=tmp_path / "outputs", now=fake, serve_frontend=False, llm=OffLLM())
     return TestClient(app)
 
 
@@ -228,3 +229,12 @@ def test_suspicious_drop_in_is_reported_automatically(client):
     acts = [a for a in get(client, "/actions")["items"] if eid in a["source_email_ids"]]
     assert {(a["route_to"]["name"], a["state"], a["autonomy_level"]) for a in acts} == {
         ("Hub Security Desk", "accepted", "L3"), ("Priya Nair", "accepted", "L3")}
+
+
+def test_trace_shows_cited_passages(client):
+    d = get(client, "/emails/N024")["trace"]
+    cited = {(p["doc_id"], p["section"]) for p in d["retrieved_passages"]}
+    assert ("NHT-1.4", "§6") in cited and ("NHT-1.4", "§1") in cited
+    assert all(p["passage"] for p in d["retrieved_passages"])
+    e03 = get(client, "/emails/E03")["trace"]["retrieved_passages"]
+    assert any(p["doc_id"] == "NOH-3.2" and p["section"] == "§6" for p in e03)

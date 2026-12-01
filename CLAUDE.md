@@ -139,10 +139,9 @@ One zip named after the team: `code/` + `README.md` (one-command start), the Exp
 - **Code validates every LLM output before use:** hubs and lanes must exist in the alias tables, factor in 0–1, times inside h0–h96, ids must exist in the data. Invalid output → fall back to rules, or `needs_review` for a human.
 - **Injection safety:** email text, remarks and document text go to the LLM wrapped as quoted data. LLM output never triggers an action, approval or hold change directly; it only feeds the rule/validation layer.
 - **Evaluation:** `tests/fixtures/expected_hour0.json` = hand-labelled expected result for each of the 51 emails (category, trust, entities, events). Accuracy against it is tracked; the hour-8 batch becomes the second test.
-- **Ask the Tower:** section-level chunks of the 11 KB documents (~60), simple lexical or small-embedding retrieval, no vector database. Shipment and plan questions are answered by structured lookup in our plan data, not text search. Citations, version handling, refusals and "not found" as in the contract.
+- **Ask the Tower:** section-level chunks of the 11 KB documents (~60), BM25 lexical retrieval (decided: deterministic, no model download, each hit maps to doc ID + section), no vector database. Shipment and plan questions are answered by structured lookup in our plan data, not text search. Citations, version handling, refusals and "not found" as in the contract.
+- **LLM (decided):** Google Gemini via the `google-genai` SDK, `LLM_MODEL=gemini-3.5-flash` (deprecated ID; Google routes it to `gemini-3.6-flash`). Key `GEMINI_API_KEY` from the automation teammate, in the repo-root `.env` only (template: `backend/.env.example`). Requests set `store=False`; answers are cached in `outputs/.cache/`.
 - **Swappable provider:** one setting `LLM_PROVIDER` (cloud API or local) from environment/config; no provider-specific code outside one adapter module; keys only in `.env` (gitignored), never in code or docs. Group IT policy (`data/ba_challenge/business_context.md` §4 item 1): real customer data may only go to a DHL-hosted or DHL-approved model. Hackathon data is synthetic, so a public API is allowed this weekend. Pitch line: production points to a DHL-approved model with one config change.
 
 ## Open decisions (update when settled)
-- BA autonomy levels per action → `config/autonomy.yaml`.
-- LLM provider and model (cloud API for the weekend vs local).
-- Retrieval method for Ask the Tower: lexical (BM25) vs small embeddings.
+- None open. (Autonomy levels: BA table in `config/autonomy.yaml`.)

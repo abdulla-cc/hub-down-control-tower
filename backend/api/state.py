@@ -22,9 +22,11 @@ from backend.api.stubs import STUB_ACTIONS
 from backend.autonomy import AutonomyPolicy, Decision
 from backend.emails import EmailParseError, RawEmail, load_inbox, parse_eml
 from backend.events import Event, export_events
+from backend.llm import LLM, OffLLM
 from backend.loader import Network
 from backend.notices import NoticeConfig
 from backend.pipeline import PipelineResult, Processed, run
+from backend.retrieval import build_index
 from backend.rules import Rules
 from backend.timeutil import TimeConfig, to_iso
 
@@ -62,6 +64,7 @@ class AppState:
     policy: AutonomyPolicy
     inbox_dir: Path
     now: Callable[[], float] = time.monotonic
+    llm: LLM = field(default_factory=OffLLM)
     cfg: TimeConfig = field(init=False)
 
     def __post_init__(self) -> None:
@@ -93,8 +96,9 @@ class AppState:
     def _rerun(self) -> list[str]:
         """Run trust → extract → resolve over every email. Returns ids of changed events."""
         before = {e.event_id: e for e in getattr(self, "events", [])}
-        self.result: PipelineResult = run(list(self.emails.values()), self.ncfg)
+        self.result: PipelineResult = run(list(self.emails.values()), self.ncfg, llm=self.llm)
         self.events = [self._event_model(e) for e in self.result.resolution.events]
+        self.index = build_index(self.network, list(self.emails.values()))  # Phase 3d: shared RAG base
         return [e.event_id for e in self.events if before.get(e.event_id) != e]
 
     @staticmethod
@@ -209,7 +213,8 @@ class AppState:
             m.TraceStep(name="parse", result=f"From {e.from_addr}, published h{e.published_h:.2f}", method="rules"),
             m.TraceStep(name="trust", result=f"{p.trust.trust}: {p.trust.reason}", method="rules",
                         rule_ref=cite(p.trust.rule)),
-            m.TraceStep(name="classify", result=p.category, method=p.category_by),
+            m.TraceStep(name="classify", method=p.category_by,
+                        result=p.category + (f" (LLM: {p.llm_reason})" if p.llm_reason else "")),
         ]
         steps += [m.TraceStep(name=n, result=r, rule_ref=cite(c), method="rules") for n, r, c in ex.steps]
         for problem in ex.problems:
@@ -224,10 +229,15 @@ class AppState:
         facts = {"candidates": [{k: v for k, v in c.__dict__.items() if k != "clause"} for c in ex.candidates],
                  "retracts": [r.ref for r in ex.retractions], "updates": [x.ref for x in ex.extensions],
                  "uncertain": ex.uncertain}
+        # Retrieved passages = the text of every section the steps cite (Screen 2, Team Handbook §3).
+        cited = list(dict.fromkeys(f"{s.rule_ref.doc_id} {s.rule_ref.section}" for s in steps if s.rule_ref))
+        passages = [p for p in (self.index.get(pid) for pid in cited) if p]
         return m.ProcessingTrace(
             steps=steps, extracted_facts=facts,
             event_changes=[m.EventChange(**c) for c in changes],
             action_ids=[a.action_id for a in self.actions.values() if e.email_id in a.source_email_ids],
+            retrieved_passages=[m.Passage(doc_id=p.doc_id, section=p.section, passage=p.text, score=1.0)
+                                for p in passages],
         )
 
     def email_model(self, e: RawEmail, with_body: bool) -> m.EmailSummary:
