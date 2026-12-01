@@ -72,3 +72,53 @@ test('retries a temporary status failure on the same job and reports a terminal 
   assert.equal(states.join(','), 'reconnecting,failed')
   assert.equal(job.error.message, 'Invalid shipment update')
 })
+
+test('customs hold draft is handed over unchanged and the only write is the routing acknowledgement', async () => {
+  const draft = {
+    routing_id: 'RT-CUSTOMS-1',
+    action_id: 'ACT-CUSTOMS-1',
+    action_type: 'customer_message',
+    accepted_by: 'Duty desk operator',
+    state: 'pending',
+    target: { name: 'Shipment contact', role: 'Customer' },
+    subject: 'Customs hold update for S0425',
+    draft_message: 'Shipment S0425 remains on customs hold. The customs liaison will review the clearance request.',
+    citations: [{ doc_id: 'NOH-3.2', section: '§6' }]
+  }
+  const original = structuredClone(draft)
+  const calls = []
+  let handedOver = false
+  const api = async (path, options = {}) => {
+    const { method = 'GET', json } = options
+    calls.push({ method, path, ...(json ? { json: structuredClone(json) } : {}) })
+
+    if (method === 'GET' && path === '/routing/queue?state=pending&limit=100&offset=0') {
+      return { items: [draft], total: 1 }
+    }
+    if (method === 'POST' && path === '/routing/RT-CUSTOMS-1/ack') {
+      handedOver = true
+      return { state: 'handed_over' }
+    }
+    assert.equal(method, 'GET')
+    assert.equal(path, '/routing/queue?state=handed_over&limit=100&offset=0')
+    return { items: handedOver ? [{ ...draft, state: 'handed_over' }] : [], total: handedOver ? 1 : 0 }
+  }
+
+  const outbox = await refreshOutbox(api)
+
+  assert.deepEqual(outbox, { items: [{ ...original, state: 'handed_over' }], errors: [] })
+  assert.deepEqual(draft, original)
+  assert.deepEqual(calls, [
+    { method: 'GET', path: '/routing/queue?state=pending&limit=100&offset=0' },
+    {
+      method: 'POST',
+      path: '/routing/RT-CUSTOMS-1/ack',
+      json: {
+        state: 'handed_over',
+        channel: 'local_outbox',
+        note: 'Draft available in the local outbox for Shipment contact.'
+      }
+    },
+    { method: 'GET', path: '/routing/queue?state=handed_over&limit=100&offset=0' }
+  ])
+})
