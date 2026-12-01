@@ -1,0 +1,96 @@
+# Autonomy policy: how much the app may do on its own.
+# Source: BA Pack Part C (BA reply to the autonomy brief, 2026-12-01), levels from
+# data/ba_challenge/stakeholders.md. The BA owns the levels; change them here, not in code.
+#
+# Levels: L0 inform · L1 recommend · L2 act with approval · L3 act alone · never (blocked
+# in the backend even with approval).
+# Approvers are keys into config/rules.yaml contacts.* (names and extensions live there,
+# from ESC-2026 / KAC-2026). "account_manager" = the manager of the shipment's account.
+
+source: "BA Pack Part C, 2026-12-01"
+
+actions:
+  tag_email:
+    level: L3
+    why: "Low risk, reversible; each tag shows its reason and a person can override it."
+
+  ignore_social_media:
+    level: L3
+    why: "NHT-1.4 §1: social media never counts for planning. Stays visible with a rumour flag (INC-2024-017)."
+
+  report_suspicious:
+    level: L3
+    why: "Security wants every suspicious message with the original text, fast. Reported as 'suspected'; Security decides."
+
+  update_network:
+    level: L3
+    when_uncertain:
+      level: L1
+      approver: duty_manager
+      triggers: [range, open_ended, retraction, unknown_place]
+    why: "Speed matters (INC-2024-017); uncertain parses go to a person."
+
+  recompute_plan:
+    level: L3
+    why: "Only a proposal until it is published."
+
+  publish_plan:
+    level: L2
+    approver: duty_manager
+    why: "Moves real freight and adds real cost: the main human control point."
+
+  request_approval:
+    level: L3
+    decided_by: duty_manager
+    why: "Raised automatically when an action is accepted; a missing approval costs more than an extra request (TPS-3.2 §8)."
+
+  customer_status_message:
+    level: L2
+    approver: account_manager
+    fallback:
+      after_min: 20
+      approver: duty_manager
+    why: "Account managers own contract promises; key accounts must be acknowledged within 30 min (CCS-2.0 §1)."
+
+  change_customs_hold:
+    level: never
+    owner: customs_liaison
+    app_may: alert_owner
+    why: "NOH-3.2 §6; the action attackers target (NHT-1.4 §9)."
+
+  alert_customs_liaison:
+    level: L3
+    why: "BA #9: the app may only alert Priya Nair with the request and its source; the hold stays unchanged."
+
+  promise_compensation:
+    level: never
+    owner: "Customer Claims"
+    app_may: refer_to_owner
+    why: "CCS-2.0 §3: never promise compensation."
+
+  apply_rule_change:
+    level: L2
+    approver: network_lead
+    why: "stakeholders.md: Daniel Ooi is never bypassed on rule and policy changes (hour-8 memo)."
+
+  leave_priority_undelivered:
+    level: L1
+    approver: duty_manager
+    why: "Key-account or medical shipment: required approval, possible priority inversion (NOH-3.2 §7), 85% line."
+
+  medical_delay_alert:
+    level: L3
+    why: "CCS-2.0 §4: tell the duty manager immediately. Internal alert."
+
+# Contract action types (docs/INTERFACE_CONTRACT.md §7.8) -> policy entry above.
+# An escalation picks its entry by what it is about.
+action_types:
+  reroute: publish_plan
+  hold: publish_plan
+  approval_request: request_approval
+  customer_message: customer_status_message
+  escalation:
+    security: report_suspicious
+    medical: medical_delay_alert
+    customs: alert_customs_liaison   # the hold itself is change_customs_hold = never
+    rules: apply_rule_change
