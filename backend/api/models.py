@@ -29,7 +29,7 @@ CostComponent = Literal["movement", "departure_fixed", "lateness", "contract_bre
                         "spoilage", "approval_request", "missing_approval", "priority_inversion"]
 ChangeKind = Literal["email", "event", "plan", "action", "budget", "clock", "routing", "rules"]
 DecidedBy = Literal["rules", "llm", "lookup", "fallback"]
-EmailSource = Literal["inbox", "hour8", "dropin"]
+EmailSource = Literal["inbox", "hour5", "dropin"]
 JobKind = Literal["email_ingest", "release_ingest"]
 JobState = Literal["queued", "running", "done", "failed"]
 StepState = Literal["pending", "running", "done", "failed"]

@@ -1,4 +1,4 @@
-"""Read .eml files (inbox, hour-8 batch, drop-ins) into plain records.
+"""Read .eml files (inbox, hour-5 batch, drop-ins) into plain records.
 
 Only parsing here: headers, published time, plain-text body. Trust, category and
 extraction are later pipeline steps (Phase 3a). The body is kept as data and is never
@@ -35,7 +35,7 @@ class RawEmail:
     subject: str
     published_h: float | None  # None when the email has no Date header
     body: str
-    source: str  # inbox | hour8 | dropin
+    source: str  # inbox | hour5 | dropin
 
 
 def _guess_id(subject: str, message_id: str, filename: str | None) -> str | None:

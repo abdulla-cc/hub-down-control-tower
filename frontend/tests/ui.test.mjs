@@ -156,13 +156,13 @@ try {
   console.log('Ask refusals, rule questions, and PUM-4 policy states: OK');
 
   await nav('Live inbox');
-  await setRange(document.querySelector('input[aria-label="Replay hour"]'), 7.5);
+  await setRange(document.querySelector('input[aria-label="Replay hour"]'), 4.5);
   await nav('Actions');
   assert.doesNotMatch(document.querySelector('.policy-strip')?.textContent || '', /Awaiting Daniel Ooi approval/);
   assert.doesNotMatch(document.querySelector('.action-list')?.textContent || '', /Apply PUM-4/);
   await nav('Live inbox');
-  await setRange(document.querySelector('input[aria-label="Replay hour"]'), 8);
-  assert.match(document.querySelector('.policy-strip')?.textContent || '', /received at hour 8/);
+  await setRange(document.querySelector('input[aria-label="Replay hour"]'), 5);
+  assert.match(document.querySelector('.policy-strip')?.textContent || '', /received at hour 5/);
   assert.match(document.querySelector('.policy-strip')?.textContent || '', /Previous rules remain active/);
   await nav('Actions');
   assert.match(document.querySelector('.policy-strip')?.textContent || '', /Awaiting Daniel Ooi approval/);
@@ -193,7 +193,7 @@ try {
   assert.match(document.querySelector('.policy-strip')?.textContent || '', /25 free/);
   assert.match(document.querySelector('.policy-strip')?.textContent || '', /Rejected locally/);
   await click(textButton('Reset scenario'));
-  console.log('PUM-4 before hour 8, pending, accepted, refreshed, and rejected: OK');
+  console.log('PUM-4 before hour 5, pending, accepted, refreshed, and rejected: OK');
 
   await nav('Live inbox');
   const rumour = [...document.querySelectorAll('.email-card')].find((card) => card.textContent.includes('N011'));

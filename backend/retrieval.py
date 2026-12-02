@@ -5,7 +5,7 @@ our own plan data. Every passage carries what a citation needs: doc ID + section
 email ID), version, date and status, so callers can prefer the newest document and say
 which one it replaced.
 
-Chunking is generic, so the hour-8 memo and unseen documents index without code changes:
+Chunking is generic, so the hour-5 memo and unseen documents index without code changes:
   1. a document with "## " headings  -> one passage per heading (+ its preamble, if any)
   2. a document of "Q:" / "A:" pairs -> one passage per pair (Q1, Q2, ...)
   3. anything else                  -> one passage per line; "Label: text" -> section "Label"
@@ -170,7 +170,7 @@ def kb_passages(kb_dir: Path = KB_DIR) -> list[Passage]:
 
 def document_header(path: Path) -> Passage:
     """The document's own status line ("Document ID: OPB-2.1 | ... | Status: SUPERSEDED IN PART by ..."),
-    as a citable passage "<doc_id> header". Read from the file, so a new document (the hour-8 memo)
+    as a citable passage "<doc_id> header". Read from the file, so a new document (the hour-5 memo)
     joins the register without code changes. Answers "which documents are current / outdated?"."""
     text = path.read_text(encoding="utf-8")
     doc_id, title, version, date, status = _meta(text, path)

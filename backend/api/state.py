@@ -130,10 +130,10 @@ class AppState:
         return self.bump("rules", [])
 
     def rules_at(self, h: float | None) -> Rules:
-        return self.base_rules if self.release_digest and h is not None and h < 8 else self.rules
+        return self.base_rules if self.release_digest and h is not None and h < 5 else self.rules
 
     def plan_at(self, h: float | None) -> Plan:
-        return self.base_plan if self.release_digest and h is not None and h < 8 else self.plan
+        return self.base_plan if self.release_digest and h is not None and h < 5 else self.plan
 
     # ------------------------------------------------------------------ pipeline (Phase 3a)
     def _rerun(self) -> list[str]:
@@ -354,7 +354,7 @@ class AppState:
             if self.release_digest:
                 raise Conflict("A different release is already applied; reset the server before replacing it")
         bundle = read_release(raw, self.base_rules)
-        parsed = [parse_eml(body, self.cfg, "hour8", filename=name) for name, body in bundle.emails]
+        parsed = [parse_eml(body, self.cfg, "hour5", filename=name) for name, body in bundle.emails]
         if any(e.published_h is None for e in parsed):
             raise ReleaseError("release email missing Date header")
         ids = [e.email_id for e in parsed]
@@ -372,7 +372,7 @@ class AppState:
             csv_path.write_bytes(bundle.shipments_csv)
             memo_path = root / "10_policy_update_memo_v4.md"
             memo_path.write_text(bundle.memo, encoding="utf-8")
-            note_path = root / "BA_Note_Hour8.md"
+            note_path = root / "BA_Note_Hour5.md"
             note_path.write_text(bundle.ba_note, encoding="utf-8")
             over_path = root / "rules_overrides.yaml"
             over_path.write_text(yaml.safe_dump({"version": "PUM-4", "rules": bundle.overrides},
@@ -512,7 +512,7 @@ class AppState:
                                         "source_email_id": source})
 
     def network_at(self, h: float) -> m.NetworkState:
-        result = self.base_result if self.release_digest and h < 8 else self.result
+        result = self.base_result if self.release_digest and h < 5 else self.result
         live = [model for e in result.resolution.events if (model := self._event_at(e, h))]
         base = int(self.rules.get("hub.starts_per_hour"))
         hubs = []
@@ -628,7 +628,7 @@ class AppState:
 
     # ------------------------------------------------------------------ Ask the Tower (Phase 7)
     def tower(self, h: float | None = None) -> Tower:
-        if self.release_digest and h is not None and h < 8:
+        if self.release_digest and h is not None and h < 5:
             return Tower(self.base_rules, self.base_network, self.base_index, self.base_plan,
                          self.base_result, self.llm, self.base_ncfg, self.cfg)
         return Tower(self.rules, self.network, self.index, self.plan, self.result, self.llm, self.ncfg, self.cfg)

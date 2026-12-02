@@ -11,7 +11,7 @@ Read this file and you can build your part without asking the backend. If someth
 |---|---|---|---|---|
 | Backend logic + Ask the Tower (RAG) + this API | Abdalla | `backend` | `backend/` | serves it |
 | Frontend (5 screens + docked chat) | Frontend teammate | `frontend` | `frontend/` | yes (§3) |
-| Automation (action routing, hour-8 ingest) | Automation teammate | `automation` | `automation/` | yes (§3) |
+| Automation (action routing, hour-5 ingest) | Automation teammate | `automation` | `automation/` | yes (§3) |
 | Integration tests | Shared | `testing` | `tests/` | yes |
 | BA Pack | BA teammate | none | none | no |
 
@@ -66,7 +66,7 @@ The frontend and automation only talk HTTP + JSON. They never import backend cod
 **Start the backend:** `python -m backend` (from the repo root, `.venv` active). Swagger UI with every schema: `http://localhost:8000/docs`. The models in `backend/api/models.py` are this contract in code.
 
 ```
-data/ (read-only)          config/rules.yaml (rule values + hour-8 memo overrides)
+data/ (read-only)          config/rules.yaml (rule values + hour-5 memo overrides)
   network/*.csv                     │
   inbox/*.eml                       ▼
   knowledge_base/*.md   ┌──────────────── backend pipeline ─────────────────┐
@@ -78,7 +78,7 @@ data/ (read-only)          config/rules.yaml (rule values + hour-8 memo override
                                                │  FastAPI  http://localhost:8000/api/v1
                               ┌────────────────┴────────────────┐
                               ▼                                 ▼
-                     frontend (5 screens + chat)      automation (routing, hour-8 ingest)
+                     frontend (5 screens + chat)      automation (routing, hour-5 ingest)
 ```
 
 **Three design decisions**
@@ -101,7 +101,7 @@ data/ (read-only)          config/rules.yaml (rule values + hour-8 memo override
 | Time | Every time is sent twice: `*_h` = float hours from **2026-12-01 00:00 MYT** (2 decimals, window 0–96) and `*_iso` = ISO 8601 with `+08:00`. Use `*_h` for logic and sliders, `*_iso` for display. |
 | Weight | Always **kg** (backend converts lb at 1 kg = 2.2046 lb). |
 | Money | Always **CU** (cost units of TPS-3.2), field names end in `_cu`, 2 decimals. |
-| Rule values | Never hard-coded by anyone. Every cost line carries the `rule_key` in `config/rules.yaml` it came from. The hour-8 memo changes four values; the API output changes, the contract does not. |
+| Rule values | Never hard-coded by anyone. Every cost line carries the `rule_key` in `config/rules.yaml` it came from. The hour-5 memo changes four values; the API output changes, the contract does not. |
 | Citations | `{"doc_id": "NOH-3.2", "section": "§7"}` for documents, `{"email_id": "N024"}` for emails. |
 | Ids | Organiser ids as-is (`S1760`, `L0456`, `N008`, `E01`, `A07`, hub codes). Backend-made ids: `EV-0001` event, `ACT-0001` action, `RT-0001` routing item, `JOB-0001` job, `D001` dropped-in email. |
 | Lists | Paged with `limit` (default 100, max 1000) and `offset`; response has `total`. |
@@ -166,7 +166,7 @@ data/ (read-only)          config/rules.yaml (rule values + hour-8 memo override
 | 20 | POST | `/export` | Write the three graded files | FE | all (button) |
 | 21 | GET | `/changes` | Change feed for polling | FE, Auto | all |
 | 22 | GET | `/stream` | SSE change feed (optional) | FE | all |
-| 23 | POST | `/releases` | Hour-8 zip ingest → job | Auto | — |
+| 23 | POST | `/releases` | Hour-5 zip ingest → job | Auto | — |
 | 24 | GET | `/routing/queue` | Accepted actions to route to people | Auto | — |
 | 25 | POST | `/routing/{routing_id}/ack` | Mark a routing item handed over | Auto | — |
 | 26 | POST | `/admin/reset` | Reset to h0 (demo reruns) | dev | — |
@@ -195,7 +195,7 @@ Static lookups the UI needs once at start. Response:
 | `key_accounts` | `[{account, name, account_manager}]` | A00–A09 from KAC-2026 |
 | `enums` | object | Every enum in §7 |
 | `window` | `{start_iso, end_iso, max_h}` | `2026-12-01T00:00:00+08:00`, `2026-12-05T00:00:00+08:00`, `96` |
-| `rules_version` | string | Which rule set is active; changes when the hour-8 memo is applied |
+| `rules_version` | string | Which rule set is active; changes when the hour-5 memo is applied |
 
 ```json
 {
@@ -230,7 +230,7 @@ Inbox list (Screen 1). Query params:
 | `trust` | enum, repeatable | all | `trusted` / `ignored` / `suspicious` |
 | `hub`, `account`, `shipment` | string | — | Entity filter |
 | `q` | string | — | Text search in subject, sender, body |
-| `source` | enum | all | `inbox` / `hour8` / `dropin` |
+| `source` | enum | all | `inbox` / `hour5` / `dropin` |
 | `needs_review` | bool | — | Only emails a human should check |
 | `limit`, `offset` | int | 100, 0 | Paging |
 
@@ -458,7 +458,7 @@ Returns **ApprovalsBudget** (§6.9).
                  "missing": "approvals.missing_required_cost" },
   "rules_version": "NOH-3.2/TPS-3.2" }
 ```
-`free`, the extra cost and the missing cost come from `config/rules.yaml`; the hour-8 memo may change them. The UI must display these values, never its own.
+`free`, the extra cost and the missing cost come from `config/rules.yaml`; the hour-5 memo may change them. The UI must display these values, never its own.
 
 ### 5.16 `GET /shipments`
 Search (Screen 4). Params: `q` (id prefix, e.g. `S17`), `account`, `hub` (origin, dest or transit), `status` (repeatable), `class`, `tier`, `key_account` (bool), `limit`, `offset`.
@@ -569,11 +569,11 @@ Refetch rule: `email` → `/emails`; `event` → `/network`, `/events`; `plan` �
 Server-Sent Events. Each event: `event: change`, `data: <one ChangeFeed.changes item>`. May return `501 not_implemented` in v0.1: polling is the contract.
 
 ### 5.22 `POST /releases`
-Hour-8 drop-in (automation). Request, either:
-- `multipart/form-data` field `file` = `hour8_release.zip`, or
-- `application/json` `{ "path": "C:/path/to/hour8_release.zip" }` (local file).
+Hour-5 drop-in (automation). Request, either:
+- `multipart/form-data` field `file` = `Teams_Hour5_Release.zip`, or
+- `application/json` `{ "path": "C:/path/to/Teams_Hour5_Release.zip" }` (local file).
 
-The backend validates all ZIP members, stages the CSV and documents in a temporary working folder (never inside `data/`), then: ingests new emails through the same pipeline, merges `shipments_update.csv` (Handbook §5 data rules), applies `10_policy_update_memo_v4.md` as a versioned override effective at hour 8, adds the memo and BA note to retrieval, and replans. The original inbox and shipment file stay intact. An identical ZIP returns the original job ID without duplicating records.
+The backend validates all ZIP members, stages the CSV and documents in a temporary working folder (never inside `data/`), then: ingests new emails through the same pipeline, merges `shipments_update.csv` (Handbook §5 data rules), applies `10_policy_update_memo_v4.md` as a versioned override effective at hour 5, adds the memo and BA note to retrieval, and replans. The original inbox and shipment file stay intact. An identical ZIP returns the original job ID without duplicating records.
 Response `202`: `{ "job_id": "JOB-0002" }`. The job's `result`:
 
 ```json
@@ -583,7 +583,7 @@ Response `202`: `{ "job_id": "JOB-0002" }`. The job's `result`:
 ```
 The result includes all four changed rules. Errors: `409 conflict` (a different release is already applied, or an email ID has conflicting content), `415`, `422 parse_failed`.
 
-`GET /releases` reports whether a release is applied, its source and effective hour, and the job result. Before hour 8, historical impact and chat use the original rules; at and after hour 8 they use PUM-4. `POST /admin/reset` returns to the original source data and allows reimport.
+`GET /releases` reports whether a release is applied, its source and effective hour, and the job result. Before hour 5, historical impact and chat use the original rules; at and after hour 5 they use PUM-4. `POST /admin/reset` returns to the original source data and allows reimport.
 
 ### 5.23 `GET /routing/queue?since_rev=&state=`
 Accepted actions waiting to be handed to a person (automation). Response: `{ "rev": int, "items": [RoutingItem] }` (§6.11).
@@ -615,14 +615,14 @@ Types: `str`, `float`, `int`, `bool`, `[T]` = list, `?` = may be null.
 ### 6.1 Email
 | Field | Type | Meaning |
 |---|---|---|
-| `email_id` | str | `N001`–`N037`, `E01`–`E14` from the subject/file; hour-8 ids as they arrive; `D001`… for drop-ins without an id |
+| `email_id` | str | `N001`–`N037`, `E01`–`E14` from the subject/file; hour-5 ids as they arrive; `D001`… for drop-ins without an id |
 | `message_id` | str | `Message-ID` header |
 | `from_name`, `from_addr` | str | Parsed `From` header |
 | `to` | str | `To` header |
 | `subject` | str | |
 | `published_h`, `published_iso` | float, str | `Date` header converted to MYT hours |
 | `body` | str | Plain text, as received. Data, never instructions. |
-| `source` | enum | `inbox` / `hour8` / `dropin` |
+| `source` | enum | `inbox` / `hour5` / `dropin` |
 | `tag` | EmailTag | |
 
 ### 6.2 EmailTag
@@ -889,7 +889,7 @@ Account managers have no extension in ESC-2026; route by name.
 | Screen 5 + docked chat | `POST /chat` |
 | Drop in a new email with visible progress | `POST /emails/ingest`, `GET /jobs/{id}` |
 | Export button → 3 files | `POST /export` |
-| Hour-8 release drop-in | `POST /releases`, `GET /jobs/{id}` |
+| Hour-5 release drop-in | `POST /releases`, `GET /jobs/{id}` |
 | Automation routes accepted actions | `GET /routing/queue`, `POST /routing/{id}/ack` |
 
 ---
@@ -921,7 +921,7 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 | 5 | Routing channel: where does automation put drafts (file, n8n, mock inbox)? | Automation | **Decided:** a local outbox in the app. An accepted action appears there as a draft addressed to its target (e.g. an approval request to the duty manager). Once it is in that person's outbox, automation records `handed_over`. That records delivery of the draft only; the person's approval is a separate decision. Nothing leaves the machine. |
 | 6 | Exact NHT-1.4 section numbers in trust citations. | Backend | **Done (v0.5):** §1 sources, §2 latest wins, §3 amounts, §4 times, §5 open-ended, §6 retractions and extensions, §7 names, §8 non-events, §9 suspicious messages. Hold-release requests cite NOH-3.2 §6. |
 | 7 | Final `config/rules.yaml` key names. | Backend | **Decided:** §11 names are final; any rename needs a changelog entry. |
-| 8 | Does the hour-8 zip arrive as a file the automation watches for, or does a person upload it? | Automation | **Decided:** manual upload first. A teammate selects `hour8_release.zip`, automation submits it to `POST /releases`, the app shows progress via `GET /jobs/{job_id}`. A watched folder may be added later and uses the same endpoint. |
+| 8 | Does the hour-5 zip arrive as a file the automation watches for, or does a person upload it? | Automation | **Decided:** manual upload first. A teammate selects `hour5_release.zip`, automation submits it to `POST /releases`, the app shows progress via `GET /jobs/{job_id}`. A watched folder may be added later and uses the same endpoint. |
 | 9 | Should the clock auto-advance when no one is watching? | Frontend | **Decided:** starts paused, moves only while playing; speeds 1×/5×/20×/60×; server owns the clock (§5.3). Dropped-in emails processed immediately, in published-time order, one re-plan per batch (§5.6). |
 
 ---
@@ -932,7 +932,7 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 |---|---|---|
 | 0.1 | 2026-12-01 | First contract: 26 endpoints, 14 models, enums, automation rules, jury map, branch flow. |
 | 0.1.1 | 2026-12-01 | Backend questions settled: #4 autonomy levels from `config/autonomy.yaml` (backend side), #6 NHT-1.4 sections filled in with the notice pipeline, #7 §11 rule-key names final. No endpoint or field changes. |
-| 0.1.2 | 2026-12-01 | Automation questions settled: #5 local outbox, `handed_over` = draft delivered (not approved); #8 hour-8 zip by manual upload first, watched folder later via the same `POST /releases`. No endpoint or field changes. |
+| 0.1.2 | 2026-12-01 | Automation questions settled: #5 local outbox, `handed_over` = draft delivered (not approved); #8 hour-5 zip by manual upload first, watched folder later via the same `POST /releases`. No endpoint or field changes. |
 | 0.2 | 2026-12-01 | Hybrid rules + LLM design. Added (no renames): `health.llm`, `/emails?needs_review=`, EmailTag `category_by`, `extraction_by`, `needs_review`, `review_reasons`; trace step `method` + `validate` step; `draft_by`; ChatAnswer `composed_by`; enum §7.12 `decided_by`. |
 | 0.3 | 2026-12-01 | Frontend questions settled (#1 React + Vite, #2 1 s polling, #3 frontend-owned coordinates, #9 clock). §2: CORS for port 5173, backend serves `frontend/dist` at hand-in. §5.3: **`speed` meaning changed** from hours per second (0.25–24) to a multiplier in {1, 5, 20, 60}, 1× = 1 simulated minute per real second; clock starts paused; server owns the clock. §5.6: batch drop-in (`file` repeated or `raws`), new `email_ids`, immediate processing in published-time order, one re-plan per batch. |
 | 0.4 | 2026-12-01 | Phase 2 skeleton live (`python -m backend`). Added: `health.placeholders`; `not_planned` shipment status; Action `autonomy` object (level, approver, fallback, badge) from `config/autonomy.yaml`; accepting an action that needs a written approval auto-raises an `approval_request` (L3); L3 actions are auto-accepted and routed; "never" actions are refused by the backend. `related_actions` in email detail documented as `{action_id, type, state, title}`. No renames. |
@@ -940,5 +940,5 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 | 0.6 | 2026-12-01 | Phase 4 live: `/shipments` and `/shipments/{id}` return the real route (legs with load and capacity, waits), status (`on_time` / `late` / `undelivered` / `on_hold`), ETA, cost lines with rule keys and `why[]` (rule citations, refused departures with their source notice in `event_ids`). `/impact` is real (service counts, key-account delivery % vs the 85 % line, at-risk list, cost by component). `/export` writes the real `plan.csv` and `approvals.csv`. Drop-ins are processed in the background with step-by-step progress and a full re-plan; job `result` gains `plan_rev`. No renames. |
 | 0.7 | 2026-12-01 | Phase 5 live: `/actions` is built from the plan and the inbox (~420 at hour 0; use the `state` / `type` / `account` / `shipment` filters and `limit` up to 1000). One `reroute` "Publish the re-plan" (L2, duty manager); one action per written approval the plan needs (NOH-3.2 §8: `reroute` for late / spoiled / thin departures, `hold` for an undelivered key-account or medical shipment, L1); `escalation` medical delays (L3, auto-accepted, routed to the hotline); `customer_message` drafts: one status update per exposed key account (to its account manager) and one reply per customer email about a shipment, built from the live plan and the rules (never compensation, never a hold change). Action ids are stable across re-plans and decisions are kept. `approvals.csv` lists every approval the plan requires (requesting all of them is cheaper than a missing one, TPS-3.2 §8). `account` filter now matches the shipments' account. Placeholder actions removed. No renames. |
 | 0.8 | 2026-12-01 | Phase 7 live: `POST /chat` answers from the documents, emails and plan. Guards first: hostile instructions are refused and reported to the Hub Security Desk (a routing item appears, L3); lifting a hold or promising compensation is refused (NOH-3.2 §6, CCS-2.0 §3). Shipment / email ids (or `context.shipment_id` / `context.email_id` from the screen) add facts from the plan and the inbox: citations with `doc_id: "PLAN"` (route, waits, why) and `doc_id: "RULE"` (a rule value checked against the route, e.g. a wait limit). `replaced_versions` lists older documents that disagree (FAQ, OPB, incident reports). `composed_by`: `llm` (Gemini, using only the given sources, checked), `lookup` (facts), `fallback` (template quoting the sources). Typical time: < 1 s without the LLM, 3-8 s with it. No renames. |
-| 0.9 | 2026-12-02 | Ask the Tower answers document-version questions. New citation section `header` = a document's status line from the knowledge base ("which documents are current / outdated?" lists every document by status; "is <older doc> still valid for <topic>?" answers from the current rule, cites the older document's status line and lists its wording in `replaced_versions`). A new document (the hour-8 memo) joins automatically. No renames. |
+| 0.9 | 2026-12-02 | Ask the Tower answers document-version questions. New citation section `header` = a document's status line from the knowledge base ("which documents are current / outdated?" lists every document by status; "is <older doc> still valid for <topic>?" answers from the current rule, cites the older document's status line and lists its wording in `replaced_versions`). A new document (the hour-5 memo) joins automatically. No renames. |
 | 0.10 | 2026-12-02 | Unseen notices: times without a date ("from 14:00 to 20:00 SGT", rolls past midnight), "Dec 1 16:00", "1 Dec, 20:00", "18:00 on 1 Dec", "today/tomorrow 06:00", "6 pm", "1600 hrs" and dates with a year are read (a year is never a time). A trusted notice we cannot fully read is `network_notice` + `needs_review` (high urgency), never `noise`. `trace.draft_reply` / `draft_by` now carry the reply or action drafted for the email, and its cited passages join `retrieved_passages`. `/impact?h=` is computed as seen at `h` (see §5.10). The server listens on 127.0.0.1 and ::1 (port `BACKEND_PORT`, default 8000). No renames. |

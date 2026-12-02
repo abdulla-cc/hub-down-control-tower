@@ -1,7 +1,7 @@
 """Phase 3b: accuracy of the email pipeline against hand labels.
 
     python -m backend.evaluate                       # hour-0 set: tests/fixtures/expected_hour0.json
-    python -m backend.evaluate --fixture X --inbox Y  # e.g. the hour-8 batch later
+    python -m backend.evaluate --fixture X --inbox Y  # e.g. the hour-5 batch later
 
 The report is the tracked metric from CLAUDE.md: per field (trust, category, entities,
 events) how many of the labelled emails the pipeline gets exactly right, plus every

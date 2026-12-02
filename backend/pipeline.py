@@ -3,7 +3,7 @@
 Rules decide trust, notices, suspicious mail and events. Only mail the rules leave open
 (customer, broker, internal questions) goes to the LLM step (backend/classify.py), whose
 answer is validated; without a usable answer the email keeps ``fallback`` + needs_review.
-The API calls ``run`` again after every drop-in or hour-8 batch, so events always reflect
+The API calls ``run`` again after every drop-in or hour-5 batch, so events always reflect
 every email in published-time order; LLM answers are cached, so re-runs are cheap.
 """
 
