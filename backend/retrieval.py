@@ -166,6 +166,22 @@ def kb_passages(kb_dir: Path = KB_DIR) -> list[Passage]:
     return [p for path in sorted(kb_dir.glob("*.md")) for p in chunk_document(path)]
 
 
+def document_header(path: Path) -> Passage:
+    """The document's own status line ("Document ID: OPB-2.1 | ... | Status: SUPERSEDED IN PART by ..."),
+    as a citable passage "<doc_id> header". Read from the file, so a new document (the hour-8 memo)
+    joins the register without code changes. Answers "which documents are current / outdated?"."""
+    text = path.read_text(encoding="utf-8")
+    doc_id, title, version, date, status = _meta(text, path)
+    lines = text.splitlines()
+    head = [ln.strip() for ln in lines[1:4] if re.search(r"Document ID:|Status:|Version|Effective|Issued", ln)]
+    return Passage(pid=f"{doc_id} header", kind="register", doc_id=doc_id, section="header", title=title,
+                   text=" ".join(head) or f"Status: {status}", status=status, version=version, date=date)
+
+
+def document_register(kb_dir: Path = KB_DIR) -> list[Passage]:
+    return [document_header(path) for path in sorted(kb_dir.glob("*.md"))]
+
+
 def email_passages(emails: list[RawEmail]) -> list[Passage]:
     return [Passage(pid=f"email {e.email_id}", kind="email", doc_id=None, section=None, email_id=e.email_id,
                     title=f"{e.email_id}: {e.subject} (from {e.from_addr})", text=e.body) for e in emails]
@@ -214,8 +230,12 @@ class Index:
     every answerable question there has coverage >= 0.40, every unanswerable one <= 0.25.
     """
 
-    def __init__(self, passages: list[Passage], min_score: float = 3.0, min_coverage: float = 0.35):
+    def __init__(self, passages: list[Passage], min_score: float = 3.0, min_coverage: float = 0.35,
+                 register: list[Passage] | None = None):
         self.passages = passages
+        # document status lines: citable by id (get), but kept out of BM25 so search scores are unchanged
+        self.register = register or []
+        self._register_by_pid = {p.pid: p for p in self.register}
         self.min_score = min_score
         self.min_coverage = min_coverage
         self._tokens = [tokenize(f"{p.title} {p.text}") for p in passages]
@@ -279,10 +299,16 @@ class Index:
 
     def get(self, pid: str) -> Passage | None:
         i = self._by_pid.get(pid)
-        return self.passages[i] if i is not None else None
+        return self.passages[i] if i is not None else self._register_by_pid.get(pid)
+
+    def best_in(self, query: str, doc_id: str) -> Hit | None:
+        """Best passage of one document for a query, without the not-found thresholds
+        (used to show what a named older document says about a topic)."""
+        return next((h for h in self.scores(query) if h.passage.doc_id == doc_id and h.passage.kind == "kb"), None)
 
 
 def build_index(network: Network, emails: list[RawEmail], kb_dir: Path = KB_DIR,
                 extra: list[Passage] | None = None) -> Index:
-    """KB + emails + alias tables (+ plan passages once the planner exists)."""
-    return Index(kb_passages(kb_dir) + email_passages(emails) + alias_passages(network) + (extra or []))
+    """KB + emails + alias tables (+ plan passages once the planner exists), plus the document register."""
+    return Index(kb_passages(kb_dir) + email_passages(emails) + alias_passages(network) + (extra or []),
+                 register=document_register(kb_dir))
