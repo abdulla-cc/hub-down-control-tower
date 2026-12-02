@@ -1,8 +1,10 @@
 // HTTP boundary for INTERFACE_CONTRACT.md v0.8. No UI component calls fetch.
 const browserHost = typeof window === 'undefined' ? 'localhost' : window.location.hostname || 'localhost';
-export const API_BASE = import.meta.env.VITE_API_BASE_URL || (typeof window !== 'undefined' && window.location.port === '8000'
-  ? '/api/v1'
-  : `http://${browserHost}:8000/api/v1`);
+// Served by the backend (one-command start, any port): same origin. Under the Vite dev server: the backend on 8000.
+const devServer = typeof window !== 'undefined' && window.location.port === '5173';
+export const API_BASE = import.meta.env.VITE_API_BASE_URL || (typeof window === 'undefined' || devServer
+  ? `http://${browserHost}:8000/api/v1`
+  : '/api/v1');
 
 export class ApiError extends Error {
   constructor(message, status, code) { super(message); this.name = 'ApiError'; this.status = status; this.code = code; }
