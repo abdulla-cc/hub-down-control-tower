@@ -1,9 +1,10 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 export default function AddEmailDialog({ onClose, onProcess, live = false }) {
   const [tab, setTab] = useState('upload');
   const [queue, setQueue] = useState([]);
   const [form, setForm] = useState({ from: '', subject: '', date: '', body: '' });
+  useEffect(() => { const onKey = (event) => { if (event.key === 'Escape') onClose(); }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); }, [onClose]);
   const [readState, setReadState] = useState('idle');
   const [error, setError] = useState('');
   const [processing, setProcessing] = useState(false);
