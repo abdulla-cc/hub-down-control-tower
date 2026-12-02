@@ -22,6 +22,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.api import models as m
 from backend.api.state import PLACEHOLDER_ENDPOINTS, AppState, Conflict, NotFound
+from backend.release import ReleaseError
+from backend.rules import RulesError
+from backend.loader import DataError
 from backend.autonomy import load_autonomy
 from backend.costs import CostModel
 from backend.emails import EmailParseError
@@ -90,23 +93,23 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
     @api.get("/health", response_model=m.Health)
     def health():
         return m.Health(status="ok", rev=state.rev, clock_h=round(state.clock_hour(), 2), data_loaded=True,
-                        rules_version=rules.version, llm=m.LlmStatus(provider=llm.provider, available=llm.available),
+                        rules_version=state.rules_at(state.clock_hour()).version, llm=m.LlmStatus(provider=llm.provider, available=llm.available),
                         placeholders=PLACEHOLDER_ENDPOINTS)
 
     @api.get("/meta", response_model=m.Meta)
     def meta():
         net = state.network
-        managers = rules.get("contacts.account_managers")
+        managers = state.rules.get("contacts.account_managers")
         return m.Meta(
             hubs=[m.HubInfo(code=h.code, name=h.name, also_called=h.also_called,
                             local_time_label=h.local_time_label, utc_offset=h.utc_offset_h) for h in net.hubs.values()],
             corridors=[m.CorridorInfo(corridor=c.name, city_pairs=[f"{a}-{b}" for a, b in c.city_pairs])
                        for c in net.corridors],
             key_accounts=[m.KeyAccountInfo(account=a, name=KEY_ACCOUNT_NAMES.get(a), account_manager=managers[a])
-                          for a in rules.get("key_accounts.ids")],
+                          for a in state.rules.get("key_accounts.ids")],
             enums=ENUMS,
             window=m.Window(start_iso=to_iso(0, state.cfg), end_iso=to_iso(state.max_h, state.cfg), max_h=state.max_h),
-            rules_version=rules.version,
+            rules_version=state.rules_at(state.clock_hour()).version,
         )
 
     # ------------------------------------------------------------------ 5.3 clock
@@ -218,7 +221,7 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
         """Impact as seen at hour h (contract §5.10): the shipments that have entered the network
         by h (ready by h), the departures that have left by h and their approvals. No h, or the
         end of the window, = the whole plan."""
-        plan = state.plan
+        plan = state.plan_at(h)
         if h is not None and not 0 <= h <= state.max_h:
             raise _err(400, "bad_request", f"h must be within 0-{state.max_h:g}")
         whole = h is None or h >= state.max_h
@@ -235,8 +238,8 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
             for acct in plan.ka_delivery:
                 mine = [r for r in routes if r.shipment.account == acct]
                 ka_delivery[acct] = [sum(r.delivered for r in mine), len(mine)]
-        managers = rules.get("contacts.account_managers")
-        min_pct = float(rules.get("key_accounts.min_delivered_pct"))
+        managers = state.rules.get("contacts.account_managers")
+        min_pct = float(state.rules.get("key_accounts.min_delivered_pct"))
         kas = []
         for acct, (delivered, total) in ka_delivery.items():
             mine = [r for r in routes if r.shipment.account == acct]
@@ -256,7 +259,7 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
             for c in r.cost:
                 by_comp[c.component] = by_comp.get(c.component, 0.0) + c.amount
         by_comp["departure_fixed"] = sum(fixed.values())
-        extra, _missing = CostModel(rules).approvals_cost(len(approvals))
+        extra, _missing = CostModel(state.rules_at(h)).approvals_cost(len(approvals))
         by_comp["approval_request"] = extra
         keys = {"movement": "cost.movement_per_kg", "departure_fixed": "cost.departure_fixed",
                 "lateness": "lateness.rate_per_h", "contract_breach": "breach.fixed_cost", "storage": "storage.free_h",
@@ -316,8 +319,14 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
         return state.budget()
 
     # ------------------------------------------------------------------ 5.16–5.17 shipments
+    def current_shipments():
+        hour = state.clock_hour()
+        network = state.base_network if state.release_digest and hour < 8 else state.network
+        return network, state.plan_at(hour)
+
     def ship_fields(s) -> dict:
-        r = state.route(s.shipment_id)
+        _, plan = current_shipments()
+        r = plan.routes[s.shipment_id]
         status = state.status_of(r)
         flags = ["remarks_injection"] if "ignore" in s.remarks.lower() and "restriction" in s.remarks.lower() else []
         return dict(shipment_id=s.shipment_id, origin=s.origin, dest=s.dest, weight_kg=round(s.weight_kg, 2),
@@ -338,27 +347,28 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
                   status: list[m.ShipmentStatus] = Query(default=[]), class_: str | None = Query(None, alias="class"),
                   tier: str | None = None, key_account: bool | None = None,
                   limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)):
+        network, plan = current_shipments()
         def via(s):
-            return {leg.origin for leg in state.route(s.shipment_id).legs} | {s.origin, s.dest}
-        items = [s for s in state.network.shipments.values()
+            return {leg.origin for leg in plan.routes[s.shipment_id].legs} | {s.origin, s.dest}
+        items = [s for s in network.shipments.values()
                  if (not q or s.shipment_id.upper().startswith(q.upper()))
                  and (not account or s.account == account) and (not hub or hub in via(s))
                  and (not class_ or s.shipment_class == class_) and (not tier or s.tier == tier)
                  and (key_account is None or s.is_key_account == key_account)
-                 and (not status or state.status_of(state.route(s.shipment_id)) in status)]
+                 and (not status or state.status_of(plan.routes[s.shipment_id]) in status)]
         return m.ShipmentList(total=len(items),
                               items=[m.ShipmentSummary(**ship_fields(s)) for s in items[offset:offset + limit]])
 
     @api.get("/shipments/{shipment_id}", response_model=m.Shipment, responses={404: errors})
     def shipment(shipment_id: str):
-        s = state.network.shipments.get(shipment_id)
+        network, plan = current_shipments()
+        s = network.shipments.get(shipment_id)
         if s is None:
-            rejected = next((d for d in state.network.report.rejected if d.shipment_id == shipment_id), None)
+            rejected = next((d for d in network.report.rejected if d.shipment_id == shipment_id), None)
             msg = (f"Shipment {shipment_id} is not in the plan: row rejected ({rejected.reason})" if rejected
                    else f"Shipment {shipment_id} does not exist")
             raise _err(404, "not_found", msg, shipment_id=shipment_id)
-        r = state.route(shipment_id)
-        plan = state.plan
+        r = plan.routes[shipment_id]
         route = []
         prev = None
         for i, leg in enumerate(r.legs, start=1):
@@ -378,7 +388,8 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
     @api.post("/chat", response_model=m.ChatAnswer, responses={400: errors})
     def chat(req: m.ChatRequest):
         ctx = req.context or m.ChatContext()
-        ans = state.tower().ask(req.question, context_shipment=ctx.shipment_id, context_email=ctx.email_id)
+        ans = state.tower(ctx.h if ctx.h is not None else state.clock_hour()).ask(
+            req.question, context_shipment=ctx.shipment_id, context_email=ctx.email_id)
         if ans.reported_to_security:
             state.report_chat(req.question, ans.refusal_reason or "hostile instruction in a chat question")
         return m.ChatAnswer(
@@ -429,9 +440,37 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
     def stream():
         raise _err(501, "not_implemented", "SSE is optional; poll GET /changes (contract §5.20)")
 
-    @api.post("/releases", responses={501: errors})
-    def releases():
-        raise _err(501, "not_implemented", "Hour-8 release ingest arrives in Phase 6")
+    @api.get("/releases")
+    def release_status():
+        job = state.jobs.get(state.release_job_id) if state.release_job_id else None
+        return {"applied": job is not None, "source": "PUM-4" if job else None,
+                "effective_h": 8 if job else None, "result": job.result if job else None}
+
+    @api.post("/releases", status_code=202, responses={409: errors, 415: errors, 422: errors})
+    async def releases(request: Request):
+        ctype = request.headers.get("content-type", "")
+        if ctype.startswith("multipart/form-data"):
+            upload = (await request.form()).get("file")
+            if not upload or not hasattr(upload, "read") or not (upload.filename or "").lower().endswith(".zip"):
+                raise _err(415, "unsupported_media", "multipart field 'file' must be a ZIP archive")
+            raw = await upload.read()
+        elif ctype.startswith("application/json"):
+            try:
+                path = Path(m.ReleasePath.model_validate(await request.json()).path)
+                raw = path.read_bytes()
+            except (ValueError, OSError) as exc:
+                raise _err(422, "parse_failed", f"Could not read release path: {exc}")
+        else:
+            raise _err(415, "unsupported_media", "use multipart/form-data ZIP or JSON {path}")
+        if len(raw) > 10_000_000:
+            raise _err(422, "parse_failed", "release archive exceeds 10 MB")
+        try:
+            job = state.apply_release(raw)
+        except Conflict as exc:
+            raise _err(409, "conflict", str(exc))
+        except (ReleaseError, EmailParseError, DataError, RulesError, UnicodeError, ValueError) as exc:
+            raise _err(422, "parse_failed", str(exc))
+        return {"job_id": job.job_id}
 
     # ------------------------------------------------------------------ 5.23–5.25 routing, reset
     @api.get("/routing/queue", response_model=m.RoutingQueue)

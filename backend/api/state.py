@@ -11,6 +11,9 @@ pipeline re-runs after every drop-in, so events follow published-time order (NHT
 from __future__ import annotations
 
 import math
+import re
+import hashlib
+import tempfile
 import threading
 import time
 from collections import deque
@@ -26,11 +29,14 @@ from backend.emails import EmailParseError, RawEmail, load_inbox, parse_eml
 from backend.events import Event, export_events
 from backend.llm import LLM, OffLLM
 from backend.loader import Network
+from backend.loader import load_network
 from backend.notices import NoticeConfig
 from backend.pipeline import PipelineResult, Processed, run
 from backend.planner import Plan, Planner, Route
-from backend.retrieval import build_index
-from backend.rules import Rules
+from backend.retrieval import build_index, chunk_document, document_header
+from backend.release import read_release, ReleaseError
+from backend.rules import Rules, load_rules, RULES_PATH
+import yaml
 from backend.timeutil import TimeConfig, to_iso
 
 # Replay speeds agreed with the frontend (contract §5.3): 1x = 1 simulated minute per real second.
@@ -38,7 +44,7 @@ ALLOWED_SPEEDS = (1, 5, 20, 60)
 FEED_LIMIT = 1000
 
 PLACEHOLDER_ENDPOINTS = [
-    "POST /releases (501, Phase 6)", "GET /stream (501, optional)",
+    "GET /stream (501, optional)",
 ]
 
 
@@ -70,6 +76,13 @@ class AppState:
 
     def __post_init__(self) -> None:
         self.lock = threading.RLock()  # drop-in jobs run in a background thread
+        self.release_mutex = threading.Lock()  # serialise full-batch imports, including staging
+        self.base_rules = self.rules
+        self.base_network = self.network
+        self.release_digest: str | None = None
+        self.release_job_id: str | None = None
+        self.kb_extra = []
+        self.kb_extra_register = []
         self.plan_rev = 0
         self._net_key = hash((tuple(sorted((l.leg_id, l.capacity_kg, l.depart_h) for l in self.network.legs.values())),
                               tuple(sorted((s.shipment_id, s.updated_h, s.weight_kg, s.hold_until_h)
@@ -82,6 +95,17 @@ class AppState:
 
     # ------------------------------------------------------------------ reset
     def reset(self) -> int:
+        if self.release_digest:
+            self.rules, self.network = self.base_rules, self.base_network
+            self.cfg = TimeConfig.from_rules(self.rules)
+            self.ncfg = NoticeConfig.build(self.rules, self.network)
+            self.max_h = float(self.rules.get("time.window_end_h"))
+            self.kb_extra = []
+            self.kb_extra_register = []
+            self.release_digest = self.release_job_id = None
+            self._net_key = hash((tuple(sorted((l.leg_id, l.capacity_kg, l.depart_h) for l in self.network.legs.values())),
+                                  tuple(sorted((s.shipment_id, s.updated_h, s.weight_kg, s.hold_until_h)
+                                               for s in self.network.shipments.values()))))
         self.rev = 0
         self.feed: deque[m.Change] = deque(maxlen=FEED_LIMIT)
         self.clock = ClockState(anchor=self.now())
@@ -97,7 +121,19 @@ class AppState:
         self._rerun()
         self._replan()
         self._rebuild_actions()
+        if self.release_digest is None:
+            self.base_plan = self.plan
+            self.base_result = self.result
+            self.base_events = self.events
+            self.base_index = self.index
+            self.base_ncfg = self.ncfg
         return self.bump("rules", [])
+
+    def rules_at(self, h: float | None) -> Rules:
+        return self.base_rules if self.release_digest and h is not None and h < 8 else self.rules
+
+    def plan_at(self, h: float | None) -> Plan:
+        return self.base_plan if self.release_digest and h is not None and h < 8 else self.plan
 
     # ------------------------------------------------------------------ pipeline (Phase 3a)
     def _rerun(self) -> list[str]:
@@ -105,7 +141,8 @@ class AppState:
         before = {e.event_id: e for e in getattr(self, "events", [])}
         self.result: PipelineResult = run(list(self.emails.values()), self.ncfg, llm=self.llm)
         self.events = [self._event_model(e) for e in self.result.resolution.events]
-        self.index = build_index(self.network, list(self.emails.values()))  # Phase 3d: shared RAG base
+        self.index = build_index(self.network, list(self.emails.values()), extra=self.kb_extra,
+                                 extra_register=self.kb_extra_register)
         return [e.event_id for e in self.events if before.get(e.event_id) != e]
 
     _PLAN_CACHE: ClassVar[dict[tuple, Plan]] = {}  # same network + rules + events -> same plan (pure planner)
@@ -151,7 +188,8 @@ class AppState:
     def _event_model(e: Event) -> m.NetworkEvent:
         return m.NetworkEvent(
             event_id=e.event_id, kind=e.kind, hub=e.hub, origin=e.origin, dest=e.dest, mode=e.mode,
-            from_h=round(e.from_h, 2), to_h=round(e.to_h, 2), factor=e.factor, status=e.status,
+            from_h=round(e.from_h, 2), to_h=round(e.to_h, 2), stated_to_h=round(e.stated_to_h, 2),
+            factor=e.factor, status=e.status,
             source_email_id=e.source_email_id, replaced_by=e.replaced_by,
             history=[m.EventHistory(**h) for h in e.history],
         )
@@ -300,6 +338,98 @@ class AppState:
         threading.Thread(target=self._process_job, args=(job.job_id, ids), daemon=True).start()
         return m.IngestResponse(job_id=job.job_id, email_id=ids[0], email_ids=ids, rev=self.rev)
 
+    def apply_release(self, raw: bytes) -> m.Job:
+        with self.release_mutex:
+            return self._apply_release(raw)
+
+    def _apply_release(self, raw: bytes) -> m.Job:
+        """Stage the entire ZIP, then publish one consistent network/rules/inbox snapshot.
+
+        Reposting the same bytes returns the original job and adds no records.
+        """
+        digest = hashlib.sha256(raw).hexdigest()
+        with self.lock:
+            if digest == self.release_digest and self.release_job_id:
+                return self.jobs[self.release_job_id]
+            if self.release_digest:
+                raise Conflict("A different release is already applied; reset the server before replacing it")
+        bundle = read_release(raw, self.base_rules)
+        parsed = [parse_eml(body, self.cfg, "hour8", filename=name) for name, body in bundle.emails]
+        if any(e.published_h is None for e in parsed):
+            raise ReleaseError("release email missing Date header")
+        ids = [e.email_id for e in parsed]
+        if len(ids) != len(set(ids)):
+            raise ReleaseError("duplicate email IDs inside release")
+        with self.lock:
+            for e in parsed:
+                old = self.emails.get(e.email_id)
+                if old and (old.message_id, old.body, old.published_h) != (e.message_id, e.body, e.published_h):
+                    raise Conflict(f"email ID {e.email_id} already exists with different content")
+            added = [e for e in parsed if e.email_id not in self.emails]
+        with tempfile.TemporaryDirectory(prefix="tower-release-") as tmp:
+            root = Path(tmp)
+            csv_path = root / "shipments_update.csv"
+            csv_path.write_bytes(bundle.shipments_csv)
+            memo_path = root / "10_policy_update_memo_v4.md"
+            memo_path.write_text(bundle.memo, encoding="utf-8")
+            note_path = root / "BA_Note_Hour8.md"
+            note_path.write_text(bundle.ba_note, encoding="utf-8")
+            over_path = root / "rules_overrides.yaml"
+            over_path.write_text(yaml.safe_dump({"version": "PUM-4", "rules": bundle.overrides},
+                                                allow_unicode=True), encoding="utf-8")
+            new_rules = load_rules(RULES_PATH, over_path)
+            new_net = load_network(self.inbox_dir.parent, new_rules, [csv_path])
+            extra = chunk_document(memo_path) + chunk_document(note_path)
+            extra_register = [document_header(memo_path), document_header(note_path)]
+            all_emails = list(self.emails.values()) + added
+            new_ncfg = NoticeConfig.build(new_rules, new_net)
+            result = run(all_emails, new_ncfg, llm=self.llm)
+            plan = Planner(new_net, new_rules, result.resolution.events).plan()
+            index = build_index(new_net, all_emails, extra=extra, extra_register=extra_register)
+            with self.lock:
+                self.rules, self.network, self.ncfg = new_rules, new_net, new_ncfg
+                self.cfg = TimeConfig.from_rules(new_rules)
+                self.max_h = float(new_rules.get("time.window_end_h"))
+                self.kb_extra = extra
+                self.kb_extra_register = extra_register
+                self._net_key = hash((tuple(sorted((l.leg_id, l.capacity_kg, l.depart_h) for l in new_net.legs.values())),
+                                      tuple(sorted((s.shipment_id, s.updated_h, s.weight_kg, s.hold_until_h)
+                                                   for s in new_net.shipments.values()))))
+                self.emails.update({e.email_id: e for e in added})
+                self.result = result
+                self.events = [self._event_model(e) for e in result.resolution.events]
+                self.index = index
+                self.plan = plan
+                self.plan_rev += 1
+                self.bump("email", [e.email_id for e in added])
+                self.bump("rules", ["PUM-4"])
+                self.bump("event", [e.event_id for e in self.events])
+                self.bump("plan", [])
+                self._rebuild_actions()
+                self.bump("budget", [])
+                job = self._new_job("release_ingest", ids)
+                for step in self.JOB_STEPS:
+                    self._job_step(job.job_id, step, "done")
+                report = new_net.report
+                update_rows = sum(1 for r in report.superseded if r.file == "shipments_update.csv")
+                from_update = [s for s in new_net.shipments.values() if s.source_file == "shipments_update.csv"]
+                added_shipments = sum(s.shipment_id not in self.base_network.shipments for s in from_update)
+                updated_shipments = sum(s.shipment_id in self.base_network.shipments for s in from_update)
+                job = self.jobs[job.job_id].model_copy(update={"state": "done", "progress": 1.0, "result": {
+                    "emails_added": len(added),
+                    "shipments": {"active_total": len(new_net.shipments), "new": added_shipments,
+                                  "updated": updated_shipments,
+                                  "cancelled": sum(r.file == "shipments_update.csv" for r in report.cancelled),
+                                  "rejected_rows": sum(r.file == "shipments_update.csv" for r in report.rejected),
+                                  "superseded_update_rows": update_rows},
+                    "rules_changed": [{"rule_key": key, "old": self.base_rules.get(key), "new": val["value"],
+                                       "source": val["source"]} for key, val in bundle.overrides.items()],
+                    "rev": self.rev, "plan_rev": self.plan_rev,
+                }})
+                self.jobs[job.job_id] = job
+                self.release_digest, self.release_job_id = digest, job.job_id
+                return job
+
     JOB_STEPS = ["parse", "trust", "classify", "extract", "validate", "resolve_events", "replan", "actions"]
 
     def _new_job(self, kind: str, email_ids: list[str]) -> m.Job:
@@ -356,8 +486,34 @@ class AppState:
                 "state": "failed", "error": m.ErrorBody(code="job_failed", message=f"{type(e).__name__}: {e}")})
 
     # ------------------------------------------------------------------ network
+    @staticmethod
+    def _event_at(e: Event, h: float) -> m.NetworkEvent | None:
+        history = sorted(e.history, key=lambda item: item["at_h"])
+        created = next((item for item in history if item["change"] == "created"), None)
+        if not created or created["at_h"] > h:
+            return None
+        if any(item["at_h"] <= h and item["change"] in ("retracted", "replaced") for item in history):
+            return None
+        end = e.stated_to_h
+        source = e.source_email_id
+        extended = False
+        for item in history:
+            if item["at_h"] > h or item["change"] != "extended":
+                continue
+            match = re.search(r"->\s*h?([\d.]+)", item["note"])
+            if match:
+                end = float(match.group(1))
+            source = item["email_id"]
+            extended = True
+        if not e.from_h <= h < end:
+            return None
+        model = AppState._event_model(e)
+        return model.model_copy(update={"to_h": round(end, 2), "status": "extended" if extended else "active",
+                                        "source_email_id": source})
+
     def network_at(self, h: float) -> m.NetworkState:
-        live = [ev for ev in self.events if ev.status in ("active", "extended") and ev.from_h <= h < ev.to_h]
+        result = self.base_result if self.release_digest and h < 8 else self.result
+        live = [model for e in result.resolution.events if (model := self._event_at(e, h))]
         base = int(self.rules.get("hub.starts_per_hour"))
         hubs = []
         for code in self.network.hubs:
@@ -471,7 +627,10 @@ class AppState:
         return a, routing_id
 
     # ------------------------------------------------------------------ Ask the Tower (Phase 7)
-    def tower(self) -> Tower:
+    def tower(self, h: float | None = None) -> Tower:
+        if self.release_digest and h is not None and h < 8:
+            return Tower(self.base_rules, self.base_network, self.base_index, self.base_plan,
+                         self.base_result, self.llm, self.base_ncfg, self.cfg)
         return Tower(self.rules, self.network, self.index, self.plan, self.result, self.llm, self.ncfg, self.cfg)
 
     def report_chat(self, question: str, reason: str) -> str:
@@ -525,10 +684,11 @@ class AppState:
     def reject(self, action_id: str, by: str, reason: str) -> m.Action:
         return self._decide(action_id, "rejected", by, reason)[0]
 
-    def budget(self) -> m.ApprovalsBudget:
-        free = int(self.rules.get("approvals.free_per_event"))
-        extra_cost = float(self.rules.get("approvals.extra_request_cost"))
-        missing_cost = float(self.rules.get("approvals.missing_required_cost"))
+    def budget(self, h: float | None = None) -> m.ApprovalsBudget:
+        active_rules = self.rules_at(self.clock_hour() if h is None else h)
+        free = int(active_rules.get("approvals.free_per_event"))
+        extra_cost = float(active_rules.get("approvals.extra_request_cost"))
+        missing_cost = float(active_rules.get("approvals.missing_required_cost"))
         requests = [a for a in self.actions.values() if a.type == "approval_request"]
         used = sum(a.state == "accepted" for a in requests)
         required = sum(a.approval.required for a in self.actions.values() if a.type != "approval_request")
@@ -540,7 +700,7 @@ class AppState:
             missing_cost_cu=missing * missing_cost,
             rule_keys={"free": "approvals.free_per_event", "extra": "approvals.extra_request_cost",
                        "missing": "approvals.missing_required_cost"},
-            rules_version=self.rules.version,
+            rules_version=active_rules.version,
         )
 
     # ------------------------------------------------------------------ routing

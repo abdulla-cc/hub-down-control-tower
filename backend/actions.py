@@ -94,13 +94,15 @@ def _facts(r: Route, plan: Plan, rules: Rules, cfg: TimeConfig, dg_legs: set[str
     legs = [x.leg_id for x in r.legs]
     out = []
     if s.dg:
+        source = rules.rule("dg.road_ban_start_local_h").source
         out.append(f"As dangerous goods it travels only on DG-capable departures and never by road between "
-                   f"{g('dg.road_ban_start_local_h'):02d}:00 and {g('dg.road_ban_end_local_h'):02d}:00 MYT (NOH-3.2 §4).")
+                   f"{g('dg.road_ban_start_local_h'):02d}:00 and {g('dg.road_ban_end_local_h'):02d}:00 MYT ({source}).")
     if s.shipment_class == "perishable":
+        source = rules.rule("perishable.spoilage_limit_h").source
         limit = s.ready_h + float(g("perishable.spoilage_limit_h"))
         ok = r.delivered and r.eta_h <= limit
         out.append(f"It counts as spoiled if delivered after {_hm(limit, cfg)} ({g('perishable.spoilage_limit_h')} h "
-                   f"after ready, NOH-3.2 §5); the current plan {'meets' if ok else 'does not meet'} that.")
+                   f"after ready, {source}); the current plan {'meets' if ok else 'does not meet'} that.")
     if s.shipment_class == "medical":
         longest = max(r.waits, default=0.0)
         out.append(f"Medical freight may wait at most {g('medical.max_transit_wait_h')} h at a transit hub (NOH-3.2 §7); "
@@ -129,6 +131,11 @@ def build_actions(plan: Plan, before: Plan | None, result: PipelineResult, rules
     out: list[ActionSpec] = []
     routes = plan.routes
     free = int(rules.get("approvals.free_per_event"))
+    approval_source = rules.rule("approvals.free_per_event").source
+    approval_doc, approval_section = approval_source.split(" ", 1)
+    approval_citation = [_cite(approval_doc, approval_section,
+                               f"{free} free approval requests per event; extra requests cost "
+                               f"{costs.approval_extra:g} CU each.")]
     dg_legs = {x.leg_id for r in routes.values() if r.shipment.dg for x in r.legs}
 
     # ------------------------------------------------------------------ publish the plan (BA #6)
@@ -139,14 +146,19 @@ def build_actions(plan: Plan, before: Plan | None, result: PipelineResult, rules
     delta = plan.total_cost - (before.total_cost if before else 0.0)
     late = sum(r.late_h > 0 for r in routes.values())
     undelivered = sum(not r.delivered for r in routes.values())
+    min_delivered = float(rules.get("key_accounts.min_delivered_pct"))
+    below = [account for account, (delivered, total) in plan.ka_delivery.items()
+             if total and delivered / total * 100 < min_delivered]
+    account_status = (f"Key accounts below {min_delivered:g}%: {', '.join(sorted(below))}." if below
+                      else f"All key accounts meet the {min_delivered:g}% delivery floor.")
     out.append(ActionSpec(
         key=f"publish:{sig}", type="reroute", route_to="duty_manager",
         title=f"Publish the re-plan to the hubs: {len(changed)} shipments rerouted",
         summary=(f"{len(changed)} of {len(routes)} shipments change route compared with the plan before the "
                  f"disruption. Result: {len(routes) - late - undelivered} on time, {late} late, {undelivered} "
-                 f"undelivered; key accounts all at or above the 85% line. Cost change: {delta:+,.0f} CU."),
-        shipment_ids=changed[:200], cost=[CostLine("movement", round(delta, 2), "cost.movement_per_kg",
-                                                   "total plan cost change vs. the pre-disruption plan")],
+                 f"undelivered. {account_status} Modelled route-plan cost change versus no disruption: "
+                 f"{delta:+,.0f} CU; approval-request charges are excluded from this comparison."),
+        shipment_ids=changed[:200],
         rule_citations=[_cite("NOH-3.2", "§1", "Every departure has a weight capacity in kg."),
                         _cite("TPS-3.2", "§1", "Movement and departure costs")],
     ))
@@ -169,7 +181,7 @@ def build_actions(plan: Plan, before: Plan | None, result: PipelineResult, rules
                 cost=[CostLine("departure_fixed", costs.departure_fixed(leg), "cost.departure_fixed",
                                "fixed cost of running this departure"), approval_line],
                 rule_citations=[_cite("NOH-3.2", "§8", "Approval is required for ... any departure used with less "
-                                                        "than 20% of its capacity.")],
+                                                        "than 20% of its capacity."), *approval_citation],
                 alternatives=[{"summary": "Cancel the departure and leave its shipments for later connections "
                                           "(not modelled: they would arrive later and cost more lateness)",
                                "cost_delta_cu": 0.0}],
@@ -189,7 +201,8 @@ def build_actions(plan: Plan, before: Plan | None, result: PipelineResult, rules
                 cost=list(r.cost) + [approval_line],
                 rule_citations=[_cite("NOH-3.2", "§8", "Approval is required for: an undelivered medical or "
                                                         "key-account shipment"),
-                                _cite("NOH-3.2", "§10", "at least 85% of their shipments must be delivered")],
+                                _cite("NOH-3.2", "§10", "at least 85% of their shipments must be delivered"),
+                                *approval_citation],
             ))
         else:
             kind = "spoiled" if "spoilage" in why else "late"
@@ -202,7 +215,11 @@ def build_actions(plan: Plan, before: Plan | None, result: PipelineResult, rules
                 cost=list(r.cost) + [approval_line],
                 rule_citations=[_cite("NOH-3.2", "§8", "Approval is required for: ... a medical or key-account "
                                                         "shipment delivered more than 24 hours after due; a "
-                                                        "perishable shipment delivered after its spoilage limit")],
+                                                        "perishable shipment delivered after its spoilage limit"),
+                                *approval_citation,
+                                *([_cite(*rules.rule("perishable.spoilage_limit_h").source.split(" ", 1),
+                                         f"Spoilage after more than {rules.get('perishable.spoilage_limit_h')} hours from ready.")]
+                                  if kind == "spoiled" else [])],
             ))
 
     # ------------------------------------------------------------------ medical delay alerts (CCS-2.0 §4)

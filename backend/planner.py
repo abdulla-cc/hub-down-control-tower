@@ -165,7 +165,8 @@ class Planner:
             if not leg.dg_ok:
                 return "not DG-capable (NOH-3.2 §4)", None
             if leg.mode == "road" and self._night(leg.depart_h):
-                return "DG road night ban 22:00-06:00 MYT (NOH-3.2 §4)", None
+                source = self.rules.rule("dg.road_ban_start_local_h").source
+                return f"DG road night ban {self.ban_start:02.0f}:00-{self.ban_end:02.0f}:00 MYT ({source})", None
             if self._has_cold[leg.leg_id]:
                 return "already carries cold chain; DG may not share (NOH-3.2 §4)", None
             if self._has_a03[leg.leg_id]:
@@ -264,8 +265,11 @@ class Planner:
             out.append(Reason(f"Customs hold: may not leave {s.origin} before h{s.hold_until_h:.2f}.",
                               None, "NOH-3.2", "§6"))
         if s.dg:
-            out.append(Reason("Dangerous goods: DG-capable departures only, no road 22:00-06:00, never with cold chain.",
-                              None, "NOH-3.2", "§4"))
+            source = self.rules.rule("dg.road_ban_start_local_h").source
+            doc_id, section = source.split(" ", 1)
+            out.append(Reason(f"Dangerous goods: DG-capable departures only, no road "
+                              f"{self.ban_start:02.0f}:00-{self.ban_end:02.0f}:00 MYT, never with cold chain.",
+                              "dg.road_ban_start_local_h", doc_id, section))
         if s.cold:
             out.append(Reason("Cold chain: cold-capable departures only.", None, "NOH-3.2", "§5"))
         limit = self._wait_limit(s)

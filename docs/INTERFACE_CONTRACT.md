@@ -573,16 +573,17 @@ Hour-8 drop-in (automation). Request, either:
 - `multipart/form-data` field `file` = `hour8_release.zip`, or
 - `application/json` `{ "path": "C:/path/to/hour8_release.zip" }` (local file).
 
-The backend unpacks into its own working folder (never into `data/`), then: ingests the new emails through the same pipeline, merges `shipments_update.csv` (Handbook §5 data rules), applies `10_policy_update_memo_v4.md` as rule overrides, adds the memo and BA note to the RAG corpus, replans.
+The backend validates all ZIP members, stages the CSV and documents in a temporary working folder (never inside `data/`), then: ingests new emails through the same pipeline, merges `shipments_update.csv` (Handbook §5 data rules), applies `10_policy_update_memo_v4.md` as a versioned override effective at hour 8, adds the memo and BA note to retrieval, and replans. The original inbox and shipment file stay intact. An identical ZIP returns the original job ID without duplicating records.
 Response `202`: `{ "job_id": "JOB-0002" }`. The job's `result`:
 
 ```json
-{ "emails_added": 91, "shipments": { "updated": 0, "cancelled": 0, "rejected_rows": 0 },
-  "rules_changed": [{ "rule_key": "approvals.free_per_event", "old": 25, "new": null, "source": { "doc_id": "memo-v4", "section": "" } }],
+{ "emails_added": 91, "shipments": { "active_total": 2880, "new": 260, "updated": 89, "cancelled": 30, "rejected_rows": 6, "superseded_update_rows": 6 },
+  "rules_changed": [{ "rule_key": "approvals.free_per_event", "old": 25, "new": 15, "source": "PUM-4 §3" }],
   "rev": 120 }
 ```
-(Values illustrative: the memo is not released yet.)
-Errors: `409 conflict` (same zip already ingested), `415`, `422 parse_failed`.
+The result includes all four changed rules. Errors: `409 conflict` (a different release is already applied, or an email ID has conflicting content), `415`, `422 parse_failed`.
+
+`GET /releases` reports whether a release is applied, its source and effective hour, and the job result. Before hour 8, historical impact and chat use the original rules; at and after hour 8 they use PUM-4. `POST /admin/reset` returns to the original source data and allows reimport.
 
 ### 5.23 `GET /routing/queue?since_rev=&state=`
 Accepted actions waiting to be handed to a person (automation). Response: `{ "rev": int, "items": [RoutingItem] }` (§6.11).

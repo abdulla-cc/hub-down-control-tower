@@ -245,6 +245,7 @@ class NetworkEvent(Model):
     mode: Mode | None = None
     from_h: float
     to_h: float
+    stated_to_h: float | None = None  # end in the source notice, before later extensions/all-clears
     factor: float | None = None
     status: EventStatus
     source_email_id: str
