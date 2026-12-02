@@ -198,7 +198,7 @@ def build_actions(plan: Plan, before: Plan | None, result: PipelineResult, rules
                 account=s.account, shipment_ids=[ref], event_ids=events, leg_ids=[x.leg_id for x in r.legs],
                 title=(f"Accept {ref} arriving {r.late_h:.1f} h late ({who})" if kind == "late"
                        else f"Accept {ref} past its spoilage limit ({s.origin}->{s.dest})"),
-                summary=f"{why[0].upper() + why[1:]}. Best allowed route: {_route_text(r, cfg)}.",
+                summary=f"{why[0].upper() + why[1:]}. Best allowed route: {_route_text(r, cfg).removeprefix('is planned ')}.",
                 cost=list(r.cost) + [approval_line],
                 rule_citations=[_cite("NOH-3.2", "§8", "Approval is required for: ... a medical or key-account "
                                                         "shipment delivered more than 24 hours after due; a "

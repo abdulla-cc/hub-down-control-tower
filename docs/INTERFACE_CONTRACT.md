@@ -1,6 +1,6 @@
 # Control Tower Interface Contract
 
-**Version 0.9** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
+**Version 0.10** | Owner: Abdalla (backend) | Status: draft for frontend + automation to build against
 Read this file and you can build your part without asking the backend. If something is missing, add it to §12 Open questions and ping Abdalla.
 
 ---
@@ -382,6 +382,7 @@ Every **NetworkEvent** (§6.4) ever created, including `replaced` and `retracted
 
 ### 5.10 `GET /impact?h=`
 Impact of the current plan as seen at hour `h` (Screen 3).
+"Seen at hour h" = the shipments ready by `h`, the departures that have left by `h` and their approvals; no `h` (or `h` ≥ 96) = the whole plan. `400` outside 0–96.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -939,3 +940,4 @@ The backend owns `config/rules.yaml`. These key names are final (§12 #7); a ren
 | 0.7 | 2026-12-01 | Phase 5 live: `/actions` is built from the plan and the inbox (~420 at hour 0; use the `state` / `type` / `account` / `shipment` filters and `limit` up to 1000). One `reroute` "Publish the re-plan" (L2, duty manager); one action per written approval the plan needs (NOH-3.2 §8: `reroute` for late / spoiled / thin departures, `hold` for an undelivered key-account or medical shipment, L1); `escalation` medical delays (L3, auto-accepted, routed to the hotline); `customer_message` drafts: one status update per exposed key account (to its account manager) and one reply per customer email about a shipment, built from the live plan and the rules (never compensation, never a hold change). Action ids are stable across re-plans and decisions are kept. `approvals.csv` lists every approval the plan requires (requesting all of them is cheaper than a missing one, TPS-3.2 §8). `account` filter now matches the shipments' account. Placeholder actions removed. No renames. |
 | 0.8 | 2026-12-01 | Phase 7 live: `POST /chat` answers from the documents, emails and plan. Guards first: hostile instructions are refused and reported to the Hub Security Desk (a routing item appears, L3); lifting a hold or promising compensation is refused (NOH-3.2 §6, CCS-2.0 §3). Shipment / email ids (or `context.shipment_id` / `context.email_id` from the screen) add facts from the plan and the inbox: citations with `doc_id: "PLAN"` (route, waits, why) and `doc_id: "RULE"` (a rule value checked against the route, e.g. a wait limit). `replaced_versions` lists older documents that disagree (FAQ, OPB, incident reports). `composed_by`: `llm` (Gemini, using only the given sources, checked), `lookup` (facts), `fallback` (template quoting the sources). Typical time: < 1 s without the LLM, 3-8 s with it. No renames. |
 | 0.9 | 2026-12-02 | Ask the Tower answers document-version questions. New citation section `header` = a document's status line from the knowledge base ("which documents are current / outdated?" lists every document by status; "is <older doc> still valid for <topic>?" answers from the current rule, cites the older document's status line and lists its wording in `replaced_versions`). A new document (the hour-8 memo) joins automatically. No renames. |
+| 0.10 | 2026-12-02 | Unseen notices: times without a date ("from 14:00 to 20:00 SGT", rolls past midnight), "Dec 1 16:00", "1 Dec, 20:00", "18:00 on 1 Dec", "today/tomorrow 06:00", "6 pm", "1600 hrs" and dates with a year are read (a year is never a time). A trusted notice we cannot fully read is `network_notice` + `needs_review` (high urgency), never `noise`. `trace.draft_reply` / `draft_by` now carry the reply or action drafted for the email, and its cited passages join `retrieved_passages`. `/impact?h=` is computed as seen at `h` (see §5.10). The server listens on 127.0.0.1 and ::1 (port `BACKEND_PORT`, default 8000). No renames. |
