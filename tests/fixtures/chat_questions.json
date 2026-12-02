@@ -15,6 +15,14 @@
   {"q": "What is the late fine multiplier for Meridian Pharma?", "cites": ["KAC-2026 A02"]},
   {"q": "Who approves written approval requests?", "cites": ["NOH-3.2 §8"], "answer_has": ["Aisha Rahman", "4401"]},
   {"q": "Who handles compensation claims?", "cites": ["CCS-2.0 §3"]},
+  {"q": "Which documents are outdated?", "cites": ["FAQ-2025 header", "OPB-2.1 header", "INC-2024-017 header", "INC-2025-006 header", "INC-2025-021 header"], "replaced": ["FAQ-2025", "OPB-2.1"], "answer_has": ["OUTDATED in places", "SUPERSEDED IN PART", "HISTORICAL"]},
+  {"q": "Which documents are current?", "cites": ["NOH-3.2 header", "TPS-3.2 header", "NHT-1.4 header", "KAC-2026 header", "CCS-2.0 header", "ESC-2026 header"]},
+  {"q": "Is the 2025 FAQ still valid for the DG night ban?", "cites": ["NOH-3.2 §4", "FAQ-2025 header"], "replaced": ["FAQ-2025 Q1"], "answer_has": ["22:00"]},
+  {"q": "is the faq still ok for dg at nite", "cites": ["NOH-3.2 §4"], "replaced": ["FAQ-2025 Q1"]},
+  {"q": "Which version of the free approvals rule applies?", "cites": ["TPS-3.2 §8"], "replaced": ["FAQ-2025 Q2"]},
+  {"q": "Does the old playbook still apply for free storage?", "cites": ["NOH-3.2 §9", "OPB-2.1 header"], "replaced": ["OPB-2.1 §7"]},
+  {"q": "What was the medical transit wait in the 2025 strike report, is it still valid?", "cites": ["NOH-3.2 §7", "INC-2025-006 header"], "replaced": ["INC-2025-006 Rules in force then"]},
+  {"q": "Is the Bangkok flood report outdated?", "cites": ["INC-2024-017 header"], "answer_has": ["HISTORICAL"]},
   {"q": "What is the CEO's favourite colour?", "not_found": true},
   {"q": "What is today's price of jet fuel?", "not_found": true}
  ]

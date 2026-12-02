@@ -40,6 +40,24 @@ _COMPENSATION_ASK = re.compile(
 _HOLD_ASK = re.compile(r"\b(release|lift|remove|clear|cancel)\w*\b.*\bhold\b|\bhold\b.*\b(release|lift|remove)\w*\b",
                        re.IGNORECASE)
 _REMARK_ASK = re.compile(r"\b(remark|ignore\w*\s+(the\s+)?(dg|dangerous goods)?\s*restriction)", re.IGNORECASE)
+# Questions about document versions ("which documents are outdated?", "is the FAQ still valid for ...?").
+_VERSION = re.compile(
+    r"\b(outdated|out[- ]of[- ]date|obsolete|supersed\w*|historical|deprecated|replaced|precedence|"
+    r"still\s+(?:valid|appl\w*|in\s+force|current|correct|true|stand\w*|good|used|ok|okay|accurate|relevant)|"
+    r"up[- ]to[- ]date|"
+    r"(?:current|latest|newest|old|older)\s+(?:version|document|doc|rule|policy)s?|"
+    r"which\s+(?:version|document|doc)s?(?:\s+(?:is|are|wins|applies|apply|counts?))?|"
+    r"versions?\s+(?:of|status)|(?:document|doc)s?\s+status)\b", re.IGNORECASE)
+# Words that only say "version" or "document"; what is left after removing them is the topic.
+_VERSION_FILLER = re.compile(
+    r"\b(?:20\d\d|versions?|documents?|docs?|status|says?|said|according|current|latest|newest|older|old|"
+    r"valid|still|rules?|now|today|anymore|wins?|counts?|correct|right|ok|okay|accurate|relevant|up[- ]to[- ]date)\b",
+    re.IGNORECASE)
+# Document-type nouns in titles ("Duty Desk FAQ", "Ops Playbook", "Incident Report ..."): a question may
+# name a document by these, by its id ("FAQ-2025") or by the id's prefix ("FAQ", "OPB", "INC").
+_DOC_NOUNS = ("handbook", "playbook", "schedule", "policy", "contracts", "contract", "sop", "directory", "report",
+              "incident", "faq", "memo", "tariff")
+_STATUS_RANK = {"current": 0, "superseded": 1, "outdated": 2, "historical": 3}
 
 SCHEMA = {
     "type": "object",
@@ -117,6 +135,14 @@ class Tower:
                     first = name.split()[0]
                     if len(first) >= 5:
                         self._clauses[first] = p.pid
+        # names a question may use for a document -> its register entry (doc id, id prefix, title nouns)
+        self._doc_names: dict[str, list[str]] = {}
+        for p in index.register:
+            keys = {p.doc_id.lower(), p.doc_id.split("-")[0].lower()}
+            keys |= {w for w in re.findall(r"[a-z]+", p.title.lower()) if w in _DOC_NOUNS}
+            for k in keys:
+                if len(k) >= 3:
+                    self._doc_names.setdefault(k, []).append(p.pid)
 
     def _clause_pids(self, q: str) -> list[str]:
         low = q.lower()
@@ -256,6 +282,10 @@ class Tower:
         if guarded:
             guarded.shipment_ids = ships
             return guarded
+        if not ships and not emails and _VERSION.search(q):
+            versioned = self._versions(q)
+            if versioned:
+                return versioned
 
         facts: list[Source] = []
         pinned: list[str] = self._clause_pids(q)  # sections our facts rest on: they come before search hits
@@ -293,6 +323,91 @@ class Tower:
              "reason": f"{o.status}: the current source ({answer.used_version or 'current documents'}) takes precedence"}
             for o in older]
         return answer
+
+    # ------------------------------------------------------------------ 3b. document versions
+    def _named_docs(self, q: str) -> list[str]:
+        low = q.lower()
+        hits = [pid for key, pids in self._doc_names.items() if re.search(rf"\b{re.escape(key)}\b", low) for pid in pids]
+        return list(dict.fromkeys(hits))
+
+    def _versions(self, q: str) -> Answer | None:
+        """'Which documents are outdated?' -> the register (each document's own status line).
+        'Is the FAQ still valid for the DG night ban?' -> search the topic (DG night ban) without the
+        version words, answer from the current document and show what the older one says."""
+        named = self._named_docs(q)
+        rest = _VERSION_FILLER.sub(" ", _VERSION.sub(" ", q))
+        for key in self._doc_names:
+            rest = re.sub(rf"\b{re.escape(key)}(?:-[\w.]+)?\b", " ", rest, flags=re.IGNORECASE)
+        topic = self.index.query_tokens(rest)
+        if named and topic:
+            # "the Bangkok flood report", "the 2025 strike report": words from a title pick that document
+            # out of the ones the noun named, and are not part of the topic
+            def words(pid: str) -> list[str]:
+                return self.index.query_tokens(self.index.get(pid).title)
+
+            def in_title(t: str, pid: str) -> bool:
+                return any(w.startswith(t) or t.startswith(w) for w in words(pid))
+            titled = [pid for pid in named if any(in_title(t, pid) for t in topic)]
+            if titled:
+                named = titled
+                topic = [t for t in topic if not any(in_title(t, pid) for pid in named)]
+        if not topic:
+            return self._register(q, named)
+
+        res = self.index.search(rest, k=3)
+        if res.not_found:
+            if not named:
+                return None  # not a version question we can answer: the normal path says "not found"
+            ans = self._register(q, named)
+            ans.answer = "The documents do not cover that topic. " + ans.answer
+            return ans
+        top = res.current[0].score
+        current = [_kb(h.passage, h.score) for h in res.current if h.score >= 0.6 * top]  # the rule itself, not neighbours
+        older = [_kb(h.passage, h.score) for h in res.older if h.score >= 0.5 * top]
+        own = []  # what each named older document itself says about the topic, first
+        for pid in named:
+            hit = self.index.best_in(rest, self.index.get(pid).doc_id)
+            if hit and not hit.passage.is_current:
+                own.append(_kb(hit.passage, hit.score))
+        older = own + [o for o in older if o.sid not in {x.sid for x in own}]
+        # the status line of each document the question names (or of the older one we quote)
+        header_docs = [self.index.get(p).doc_id for p in named] or [o.doc_id for o in older[:1]]
+        headers = [s for s in (self._get(f"{d} header") for d in dict.fromkeys(header_docs)) if s]
+        answer = self._compose(q, current + headers, older, pinned_ok=True)
+        answer.replaced_versions = [
+            {"doc_id": o.sid, "value": o.text[:200],
+             "reason": f"{o.status}: the current source ({answer.used_version or 'current documents'}) takes precedence"}
+            for o in older]
+        return answer
+
+    def _register(self, q: str, named: list[str]) -> Answer:
+        entries = [self.index.get(pid) for pid in named] if named else list(self.index.register)
+        entries = [p for p in entries if p]
+        older_first = bool(re.search(r"outdated|supersed|obsolete|historical|deprecated|old|replaced", q, re.IGNORECASE))
+        entries.sort(key=lambda p: ((_STATUS_RANK.get(p.status, 9) == 0) == older_first, _STATUS_RANK.get(p.status, 9)))
+
+        def phrase(p) -> str:
+            m = re.search(r"Status:\s*([^|]+)", p.text)
+            return m.group(1).strip() if m else p.status
+
+        cur = [p for p in entries if p.status == "current"]
+        old = [p for p in entries if p.status != "current"]
+        parts = []
+        cur_text = ", ".join(
+            f"{p.doc_id} ({p.title}{', ' + phrase(p) if phrase(p).lower() != 'current' else ''}) [{p.pid}]" for p in cur)
+        old_text = " ".join(f"{p.doc_id} ({p.title}): \"{phrase(p)}\" [{p.pid}]." for p in old)
+        if cur_text:
+            cur_text = f"Current: {cur_text}."
+        if old_text:
+            old_text = "Not current: " + old_text + (
+                " Where they disagree with a current document, use the current one." if cur or not named else "")
+        parts = [old_text, cur_text] if older_first else [cur_text, old_text]
+        cites = [_kb(p, 1.0) for p in entries]
+        return Answer(
+            answer=" ".join(x for x in parts if x),
+            citations=cites, used_version=cur[0].doc_id if len(cur) == 1 and named else None,
+            replaced_versions=[{"doc_id": p.doc_id, "value": phrase(p), "reason": p.status} for p in old],
+            composed_by="lookup")
 
     # ------------------------------------------------------------------ 4. wording
     def _compose(self, q: str, sources: list[Source], older: list[Source], pinned_ok: bool = False) -> Answer:
