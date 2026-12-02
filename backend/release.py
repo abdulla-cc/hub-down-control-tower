@@ -1,4 +1,4 @@
-"""Validate the supplied hour-8 ZIP and derive its policy override from the memo.
+"""Validate the supplied hour-5 ZIP and derive its policy override from the memo.
 
 No archive member is executed. The original ZIP stays in releases/ for provenance;
 runtime CSV/Markdown files live only in a temporary work directory.
@@ -61,13 +61,13 @@ def read_release(raw: bytes, base: Rules) -> ReleaseBundle:
     for name in ("network/shipments_update.csv", "knowledge_base/10_policy_update_memo_v4.md"):
         if name not in members:
             raise ReleaseError(f"missing {name}")
-    note = next((body for name, body in members.items() if name.endswith("BA_Note_Hour8.md")), None)
+    note = next((body for name, body in members.items() if name.endswith("BA_Note_Hour5.md")), None)
     if note is None:
-        raise ReleaseError("missing BA_Note_Hour8.md")
+        raise ReleaseError("missing BA_Note_Hour5.md")
     memo = members["knowledge_base/10_policy_update_memo_v4.md"].decode("utf-8")
     if not re.search(r"Document ID:\s*PUM-4\b", memo) or not re.search(
-            r"Effective\s+2026-12-01\s+08:00\s+MYT", memo):
-        raise ReleaseError("memo must identify PUM-4 and its 2026-12-01 08:00 MYT effective time")
+            r"Effective\s+2026-12-01\s+05:00\s+MYT", memo):
+        raise ReleaseError("memo must identify PUM-4 and its 2026-12-01 05:00 MYT effective time")
     ban = _one(r"banned from road departures between\s+(\d{1,2}):00", memo, "DG road ban")
     spoil = _one(r"delivered more than\s+(\d+)\s+hours", memo, "spoilage limit")
     free_approval = _one(r"free approvals per event are\s+(\d+)", memo, "free approvals")

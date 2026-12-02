@@ -1,7 +1,7 @@
 """Cost engine: TPS-3.2 (+ NOH-3.2 §8 approvals), every value from config/rules.yaml.
 
 Pure functions on a shipment's outcome. Each line names its rule key, so the UI and
-Ask the Tower can show where a number comes from, and the hour-8 memo changes numbers
+Ask the Tower can show where a number comes from, and the hour-5 memo changes numbers
 without code changes.
 
 Assumptions we log for the BA (the documents leave them open):

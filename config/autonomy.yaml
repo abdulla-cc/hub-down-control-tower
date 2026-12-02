@@ -71,7 +71,7 @@ actions:
   apply_rule_change:
     level: L2
     approver: network_lead
-    why: "stakeholders.md: Daniel Ooi is never bypassed on rule and policy changes (hour-8 memo)."
+    why: "stakeholders.md: Daniel Ooi is never bypassed on rule and policy changes (hour-5 memo)."
 
   leave_priority_undelivered:
     level: L1

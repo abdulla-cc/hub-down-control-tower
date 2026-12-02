@@ -332,7 +332,7 @@ class Tower:
         if not memo_section and re.search(r"\b(?:PUM-4|policy update memo|memo v4)\b", q, re.IGNORECASE):
             memo_sections = [self._get(f"PUM-4 §{n}") for n in range(1, 5)]
             if all(memo_sections):
-                current = memo_sections + [s for s in current if s.doc_id not in ("PUM-4", "BA_Note_Hour8")]
+                current = memo_sections + [s for s in current if s.doc_id not in ("PUM-4", "BA_Note_Hour5")]
         if memo:
             prior = {"§1": {"NOH-3.2 §4"}, "§2": {"NOH-3.2 §5", "TPS-3.2 §7"},
                      "§3": {"NOH-3.2 §8", "TPS-3.2 §8"},

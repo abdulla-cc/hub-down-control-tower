@@ -39,7 +39,7 @@ try {
   assert.match(document.body.textContent, /connected service/i);
   const release = await fetch(`${base}/releases`).then((response) => response.json());
   if (release.applied) {
-    assert.match(document.querySelector('.release-status')?.textContent || '', /PUM-4.*hour 8/s,
+    assert.match(document.querySelector('.release-status')?.textContent || '', /PUM-4.*hour 5/s,
       'Connected release source and effective hour must be visible');
     assert.match(document.querySelector('.release-status')?.textContent || '', /cancelled.*rejected/s,
       'Shipment update outcomes must be visible');

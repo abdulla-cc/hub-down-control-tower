@@ -321,7 +321,7 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
     # ------------------------------------------------------------------ 5.16–5.17 shipments
     def current_shipments():
         hour = state.clock_hour()
-        network = state.base_network if state.release_digest and hour < 8 else state.network
+        network = state.base_network if state.release_digest and hour < 5 else state.network
         return network, state.plan_at(hour)
 
     def ship_fields(s) -> dict:
@@ -444,7 +444,7 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
     def release_status():
         job = state.jobs.get(state.release_job_id) if state.release_job_id else None
         return {"applied": job is not None, "source": "PUM-4" if job else None,
-                "effective_h": 8 if job else None, "result": job.result if job else None}
+                "effective_h": 5 if job else None, "result": job.result if job else None}
 
     @api.post("/releases", status_code=202, responses={409: errors, 415: errors, 422: errors})
     async def releases(request: Request):

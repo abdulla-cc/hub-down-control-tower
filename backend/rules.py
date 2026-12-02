@@ -3,7 +3,7 @@
 Design (for the jury):
 - Every value lives in ``config/rules.yaml`` with the document + section it comes from,
   so any number on screen can be traced back to its source.
-- The hour-8 policy memo never edits that file. Its changed values go in
+- The hour-5 policy memo never edits that file. Its changed values go in
   ``config/rules_overrides.yaml`` (same keys, source = the memo). The loader applies
   them on top and keeps the original, so the UI and Ask the Tower can say
   "memo v4 replaced NOH-3.2 §8".
@@ -61,7 +61,7 @@ class Rules:
         return sorted(self._rules)
 
     def overridden(self) -> list[Rule]:
-        """Rules changed by the overrides file (e.g. the hour-8 memo)."""
+        """Rules changed by the overrides file (e.g. the hour-5 memo)."""
         return [r for r in self._rules.values() if r.is_overridden]
 
     def __contains__(self, key: str) -> bool:

@@ -3,7 +3,7 @@
 What it guarantees to everything downstream (CLAUDE.md "Data rules", Team Handbook §5):
 - all times are float hours from 1 Dec 2026 00:00 MYT (backend.timeutil)
 - all weights and capacities are kg (1 kg = units.lb_per_kg lb, NOH-3.2 §1)
-- shipments.csv (+ shipments_update.csv at hour 8) are concatenated; the latest
+- shipments.csv (+ shipments_update.csv at hour 5) are concatenated; the latest
   ``updated`` row per shipment_id wins (ties: the later row); a latest row with
   status = cancelled removes the shipment; a row whose origin or dest is not one of
   the 16 hubs is rejected whole, before merging
@@ -254,7 +254,7 @@ def load_shipments(paths: list[Path], hubs: dict[str, Hub], rules: Rules, cfg: T
 
 def load_network(data_dir: Path = DATA_DIR, rules: Rules | None = None,
                  extra_shipment_files: list[Path] | None = None) -> Network:
-    """Load everything. ``extra_shipment_files`` = e.g. the hour-8 shipments_update.csv,
+    """Load everything. ``extra_shipment_files`` = e.g. the hour-5 shipments_update.csv,
     which arrives in a backend working folder, never inside data/."""
     rules = rules or load_rules()
     cfg = TimeConfig.from_rules(rules)

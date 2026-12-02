@@ -43,7 +43,7 @@ async function refresh() {
   finally { setTimeout(refresh, 2000) }
 }
 el('recipient').addEventListener('change', render)
-const storageKey = 'tower-hour8-job'
+const storageKey = 'tower-hour5-job'
 async function track(id) {
   el('bar').hidden = false
   const job = await watchJob(api, id, update => {

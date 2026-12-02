@@ -1,4 +1,4 @@
-"""Hour-8 release: supplied archive, policy boundaries, merge provenance, API flows."""
+"""Hour-5 release: supplied archive, policy boundaries, merge provenance, API flows."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def test_import_is_idempotent_and_preserves_email_sources(released):
     assert again.status_code == 202 and again.json()["job_id"] == job_id
     assert client.get(API_PREFIX + "/health").json()["rev"] == before
     state = client.app.state.tower
-    assert len([e for e in state.emails.values() if e.source == "hour8"]) == 91
+    assert len([e for e in state.emails.values() if e.source == "hour5"]) == 91
     assert state.emails["N043"].published_h > state.emails["N029"].published_h
     assert state.result.resolution.changes["N043"][0]["from_email_id"] == "N029"
     assert state.result.processed["E19"].trust.trust == "suspicious"
@@ -76,15 +76,15 @@ def test_shipment_merge_cancellation_and_provenance(released):
 def test_policy_effective_time_costs_and_chat(released):
     client, _, _ = released
     state = client.app.state.tower
-    assert state.rules_at(7.999).get("approvals.free_per_event") == 25
-    assert state.rules_at(8).get("approvals.free_per_event") == 15
-    assert state.rules_at(7.999).get("storage.free_h") == 12
-    assert state.rules_at(8).get("storage.free_h") == 8
-    assert CostModel(state.rules_at(8)).storage(100, 8) == 0
-    assert CostModel(state.rules_at(8)).storage(100, 9) == pytest.approx(10)
-    assert CostModel(state.rules_at(7.999)).storage(100, 9) == 0
-    assert CostModel(state.rules_at(8)).approvals_cost(16) == (100, 0)
-    assert CostModel(state.rules_at(7.999)).approvals_cost(16) == (0, 0)
+    assert state.rules_at(4.999).get("approvals.free_per_event") == 25
+    assert state.rules_at(5).get("approvals.free_per_event") == 15
+    assert state.rules_at(4.999).get("storage.free_h") == 12
+    assert state.rules_at(5).get("storage.free_h") == 8
+    assert CostModel(state.rules_at(5)).storage(100, 8) == 0
+    assert CostModel(state.rules_at(5)).storage(100, 9) == pytest.approx(10)
+    assert CostModel(state.rules_at(4.999)).storage(100, 9) == 0
+    assert CostModel(state.rules_at(5)).approvals_cost(16) == (100, 0)
+    assert CostModel(state.rules_at(4.999)).approvals_cost(16) == (0, 0)
     planner = Planner(state.network, state.rules, [])
     assert planner._night(21) and not planner._night(6) and not planner._night(20.999)
     assert state.rules.get("perishable.spoilage_limit_h") == 30
@@ -95,7 +95,7 @@ def test_policy_effective_time_costs_and_chat(released):
     after_limit = replace(sample_leg, depart_h=0, arrive_h=30.01)
     assert not any(line.component == "spoilage" for line in CostModel(state.rules).shipment_lines(perish, [at_limit], 0))
     assert any(line.component == "spoilage" for line in CostModel(state.rules).shipment_lines(perish, [after_limit], 0))
-    for h, version, value in ((7.999, "NOH-3.2", "22:00"), (8, "PUM-4", "21:00")):
+    for h, version, value in ((4.999, "NOH-3.2", "22:00"), (5, "PUM-4", "21:00")):
         answer = client.post(API_PREFIX + "/chat", json={
             "question": "When is dangerous goods road transport banned?", "context": {"h": h}}).json()
         assert answer["used_version"] == version and value in answer["answer"]
@@ -103,30 +103,30 @@ def test_policy_effective_time_costs_and_chat(released):
                             ("How many hours of free storage?", "8"),
                             ("When is a perishable shipment spoiled?", "30")):
         answer = client.post(API_PREFIX + "/chat", json={"question": question,
-                                                           "context": {"h": 8}}).json()
+                                                           "context": {"h": 5}}).json()
         assert answer["used_version"] == "PUM-4" and value in answer["answer"]
         assert any(c["doc_id"] == "PUM-4" for c in answer["citations"])
     version = client.post(API_PREFIX + "/chat", json={
-        "question": "Is the FAQ still valid for free approvals?", "context": {"h": 8}}).json()
+        "question": "Is the FAQ still valid for free approvals?", "context": {"h": 5}}).json()
     assert version["used_version"] == "PUM-4" and "15" in version["answer"]
     cancelled = client.post(API_PREFIX + "/chat", json={
-        "question": "Can S2340 be routed?", "context": {"h": 8}}).json()
+        "question": "Can S2340 be routed?", "context": {"h": 5}}).json()
     assert "cancelled" in cancelled["answer"].lower() and "shipments_update.csv" in cancelled["answer"]
 
 
 def test_api_recomputes_impact_and_budget(released):
     client, _, _ = released
-    client.post(API_PREFIX + "/clock", json={"hour": 7.99, "playing": False})
+    client.post(API_PREFIX + "/clock", json={"hour": 4.99, "playing": False})
     assert client.get(API_PREFIX + "/approvals/budget").json()["free"] == 25
     assert client.get(API_PREFIX + "/meta").json()["rules_version"] == "NOH-3.2/TPS-3.2"
-    before = client.get(API_PREFIX + "/impact?h=7.99").json()
+    before = client.get(API_PREFIX + "/impact?h=4.99").json()
     new_id = next(s.shipment_id for s in client.app.state.tower.network.shipments.values()
                   if s.shipment_id not in client.app.state.tower.base_network.shipments)
     assert client.get(f"{API_PREFIX}/shipments/{new_id}").status_code == 404
-    client.post(API_PREFIX + "/clock", json={"hour": 8, "playing": False})
+    client.post(API_PREFIX + "/clock", json={"hour": 5, "playing": False})
     assert client.get(API_PREFIX + "/approvals/budget").json()["free"] == 15
     assert client.get(API_PREFIX + "/meta").json()["rules_version"] == "PUM-4"
-    after = client.get(API_PREFIX + "/impact?h=8").json()
+    after = client.get(API_PREFIX + "/impact?h=5").json()
     assert client.get(f"{API_PREFIX}/shipments/{new_id}").status_code == 200
     assert before["plan_rev"] == after["plan_rev"]  # both are a view of this release revision
     assert after["service"]["shipments"] >= before["service"]["shipments"]
@@ -145,5 +145,5 @@ def test_reset_restores_original_sources(released):
     assert client.get(API_PREFIX + "/releases").json()["applied"] is False
     assert client.get(API_PREFIX + "/health").json()["rules_version"] == "NOH-3.2/TPS-3.2"
     assert len(client.app.state.tower.network.shipments) == 2650
-    assert len([e for e in client.app.state.tower.emails.values() if e.source == "hour8"]) == 0
+    assert len([e for e in client.app.state.tower.emails.values() if e.source == "hour5"]) == 0
     assert client.post(API_PREFIX + "/releases", files={"file": (ARCHIVE.name, raw, "application/zip")}).status_code == 202

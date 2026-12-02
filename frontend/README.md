@@ -24,8 +24,8 @@ The offline scenario remains in `src/services/controlTowerService.js` and its `d
 
 The map uses the supplied `src/geo/legs.csv`, verified coordinates in `src/geo/hubCoordinates.json`, and a bundled Natural Earth basemap. See `src/geo/README.md` and `public/THIRD_PARTY_NOTICES.txt` for provenance and licence information. Connected notice status comes from `/events` and `/network?h=`, and impact comes from `/impact?h=`.
 
-## Current backend limitation
+## Release import
 
-The current API health response identifies `POST /releases` as a placeholder (501). The frontend can ingest new `.eml` messages through `/emails/ingest` and poll `/jobs/{id}`, but automated hour-8 drop-in release is not available until the backend implements that endpoint. The connected app shows the server's current rules version and approval budget; it does not synthesize PUM-4 policy values.
+The connected frontend can ingest `.eml` drop-ins through `/emails/ingest` and poll `/jobs/{id}`. It can also import the supplied hour-5 release ZIP through `/releases`. The importer validates the archive, ingests its emails, merges shipment updates, applies the four PUM-4 rule overrides effective from hour 5, and replans. `/releases` reports the applied source, effective hour, and job result; `/admin/reset` restores the original state for a fresh import.
 
 The completed BA Pack is supplied separately. The offline scenario preserves the unresolved BA questions about medical escalation, non-key customer messaging, and the Part C/Part E policy approval reference; it does not silently change those decisions.
