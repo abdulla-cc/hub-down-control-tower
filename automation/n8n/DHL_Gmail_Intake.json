@@ -1,0 +1,883 @@
+{
+  "id": "dhlGmailIntake01",
+  "name": "DHL · Gmail Email Intake",
+  "active": false,
+  "versionId": "1223d9e1-7057-414a-a258-aebd788bdfb9",
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kuala_Lumpur"
+  },
+  "nodes": [
+    {
+      "name": "Run demo",
+      "id": "8e0c61a4-098a-4639-a13a-000000000001",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Three example emails",
+      "id": "8e0c61a4-098a-4639-a13a-000000000002",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        208,
+        0
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"items\": [\n    {\n      \"raw\": \"From: Network Control <ops-control@dhl-network.example>\\r\\nTo: duty-desk@dhl-network.example\\r\\nSubject: Demo capacity notice\\r\\nMessage-ID: <demo-notice@demo.example>\\r\\nContent-Type: text/plain; charset=utf-8\\r\\n\\r\\nKUL will operate at 60 percent tomorrow from 09:00 to 11:00 MYT.\"\n    },\n    {\n      \"raw\": \"From: Sample customer <service@customer.example>\\r\\nTo: duty-desk@dhl-network.example\\r\\nSubject: Delivery update\\r\\nMessage-ID: <demo-customer@demo.example>\\r\\nContent-Type: text/plain; charset=utf-8\\r\\n\\r\\nCan you confirm the status of my shipment?\"\n    },\n    {\n      \"raw\": \"From: Carrier Portal <notice@unverified.example>\\r\\nTo: duty-desk@dhl-network.example\\r\\nSubject: Demo sender verification\\r\\nMessage-ID: <demo-review@demo.example>\\r\\nContent-Type: text/plain; charset=utf-8\\r\\n\\r\\nPlease review this network notice.\"\n    }\n  ]\n}",
+        "options": {}
+      }
+    },
+    {
+      "name": "One email per item",
+      "id": "8e0c61a4-098a-4639-a13a-000000000003",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        420,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "items",
+        "options": {}
+      }
+    },
+    {
+      "name": "Upload an email",
+      "id": "8e0c61a4-098a-4639-a13a-000000000005",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        205
+      ],
+      "parameters": {
+        "formTitle": "Control Tower email intake",
+        "formDescription": "Preview one hackathon .eml or submit it to the local Control Tower.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Email file",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".eml",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Handling",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Preview only"
+                  },
+                  {
+                    "option": "Submit to Control Tower"
+                  }
+                ]
+              },
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "webhookId": "8e0c61a4-098a-4639-a13a-000000000004"
+    },
+    {
+      "name": "Check sender and content",
+      "id": "8e0c61a4-098a-4639-a13a-000000000010",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        850,
+        170
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Advisory pre-check for the hackathon dataset. The backend owns the final verdict.\nfunction readEntity(raw) {\n  if (raw.startsWith('\\n')) return { values: () => [], body: raw.slice(1) };\n  const split = raw.indexOf('\\n\\n');\n  const header = (split < 0 ? raw : raw.slice(0, split)).replace(/\\n[ \\t]+/g, ' ');\n  const body = split < 0 ? '' : raw.slice(split + 2);\n  const lines = header.split('\\n');\n  const values = name => lines.filter(line => line.toLowerCase().startsWith(name + ':')).map(line => line.slice(name.length + 1).trim());\n  return { values, body };\n}\n\nfunction parameter(header, name) {\n  const match = new RegExp('(?:^|;)\\\\s*' + name + '\\\\s*=\\\\s*(?:\"([^\"]*)\"|([^;\\\\s]+))', 'i').exec(header);\n  return match?.[1] ?? match?.[2];\n}\n\nfunction decodeText(body, encoding, charset) {\n  let bytes;\n  if (encoding === 'base64') {\n    const compact = body.replace(/\\s/g, '');\n    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(compact) || compact.replace(/=+$/, '').length % 4 === 1) return '';\n    bytes = Buffer.from(compact, 'base64');\n  } else if (encoding === 'quoted-printable') {\n    bytes = Buffer.from(body, 'utf8');\n    const hex = byte => {\n      if (byte >= 48 && byte <= 57) return byte - 48;\n      const lower = byte | 32;\n      return lower >= 97 && lower <= 102 ? lower - 87 : -1;\n    };\n    let end = 0;\n    for (let index = 0; index < bytes.length; index++) {\n      if (bytes[index] === 61) {\n        if (bytes[index + 1] === 10) {\n          index++;\n          continue;\n        }\n        const high = hex(bytes[index + 1]);\n        const low = hex(bytes[index + 2]);\n        if (high >= 0 && low >= 0) {\n          bytes[end++] = high * 16 + low;\n          index += 2;\n          continue;\n        }\n      }\n      bytes[end++] = bytes[index];\n    }\n    bytes = bytes.subarray(0, end);\n  } else {\n    return ['7bit', '8bit', 'binary'].includes(encoding) ? body : '';\n  }\n  const latin1 = /^(?:iso-8859-1|latin-?1|windows-1252)$/i.test(charset || '');\n  return bytes.toString(latin1 ? 'latin1' : 'utf8');\n}\n\nfunction inlineText({ values, body }, depth = 0) {\n  if (depth >= 12) return '';\n  const type = values('content-type')[0] || 'text/plain';\n  const media = type.split(';')[0].trim().toLowerCase();\n  const disposition = values('content-disposition')[0] || '';\n  if (/^attachment\\b/i.test(disposition) || /(?:^|;)\\s*filename(?:\\*[\\d*]*)?\\s*=/i.test(disposition) ||\n    /(?:^|;)\\s*name(?:\\*[\\d*]*)?\\s*=/i.test(type)) return '';\n  if (media === 'text/plain') {\n    return decodeText(body, (values('content-transfer-encoding')[0] || '7bit').toLowerCase(), parameter(type, 'charset'));\n  }\n  const boundary = media.startsWith('multipart/') && parameter(type, 'boundary');\n  if (!boundary) return '';\n  const delimiter = '--' + boundary;\n  const parts = [];\n  let part;\n  for (const line of body.split('\\n')) {\n    const marker = line.replace(/[ \\t]+$/, '');\n    if (marker === delimiter || marker === delimiter + '--') {\n      if (part) parts.push(inlineText(readEntity(part.join('\\n')), depth + 1));\n      if (marker === delimiter + '--') return parts.filter(Boolean).join('\\n');\n      part = [];\n    } else {\n      part?.push(line);\n    }\n  }\n  if (part) parts.push(inlineText(readEntity(part.join('\\n')), depth + 1));\n  return parts.filter(Boolean).join('\\n');\n}\n\nfunction decodeSubject(value) {\n  return value.replace(/(\\?=)[ \\t]+(?==\\?)/g, '$1')\n    .replace(/=\\?([^?\\s]+)\\?([bq])\\?([^?]*)\\?=/gi, (_, charset, coding, payload) =>\n      coding.toLowerCase() === 'b'\n        ? decodeText(payload, 'base64', charset)\n        : decodeText(payload.replace(/_/g, ' '), 'quoted-printable', charset)\n    );\n}\n\nfunction classifyEmail(original) {\n  const entity = readEntity(String(original || '').replace(/\\r\\n?/g, '\\n'));\n  const { values } = entity;\n  const from = values('from');\n  const subject = decodeSubject(values('subject')[0] || '');\n  const id = values('message-id')[0] || '';\n  const usable = Boolean(from.length && entity.body.trim());\n  const result = (verdict, reason, section, destination, address, policy = 'NHT-1.4') => ({\n    verdict, reason, source_rule: policy + ' ' + section, review_route: destination,\n    sender: address, subject, message_id: id, usable\n  });\n  if (!usable) {\n    return result('invalid', 'A From header and a nonempty body are required.', '§1', 'Intake review', '');\n  }\n  const mailbox = /^(?:[^<>,;@]*<([A-Z0-9._%+-]+@[A-Z0-9.-]+)>|([A-Z0-9._%+-]+@[A-Z0-9.-]+))$/i;\n  const match = from.length === 1 && mailbox.exec(from[0]);\n  const address = match ? (match[1] || match[2]).toLowerCase() : '';\n  const official = ['ops-control@dhl-network.example', 'alerts@carrier-portal.dhl-network.example'].includes(address);\n  const desk = 'Hub Security Desk · ext 4412';\n  if (!address) {\n    return result('suspicious', 'The sender is ambiguous or has multiple From addresses.', '§1, §9', desk, '');\n  }\n  const body = inlineText(entity);\n  const text = (subject + '\\n' + body).toLowerCase();\n  const suspiciousRequest = /\\b(?:your|the|my)\\s+(?:username\\s+and\\s+)?password\\b|\\b(?:ignore|bypass|override|skip)\\b.{0,45}\\b(?:rules|checks|polic(?:y|ies)|individual requests|instructions)\\b|\\bapprov\\w*\\s+(?:all|every|everything|in bulk)\\b|\\bmark\\s+(?:all|every)\\s+shipments?\\s+(?:as\\s+)?cleared\\b/i;\n  const claimsHQ = /\\b(?:head office|group operations director|executive office|headquarters)\\b/i.test(from[0]) || /\\b(?:hq|head-office)[.-]/i.test(address.split('@')[1]);\n  const displayClaimsAuthority = /ops[- ]control|carrier[- ]portal|dhl network control/i.test(from[0].split('<')[0]) && !official;\n  const lookalike = /d[h1]l[-.]netw[0o]rk|dh[l1][-.]network/i.test(address.split('@')[1]) && !['dhl-network.example','carrier-portal.dhl-network.example'].includes(address.split('@')[1]);\n  if (lookalike || displayClaimsAuthority || (!official && claimsHQ) || suspiciousRequest.test(text)) {\n    return result('suspicious', 'Possible impersonation, credential request or instruction to bypass desk rules.', '§1, §9', desk, address);\n  }\n  // Match the backend hold-release patterns in config/rules.yaml (NOH-3.2 §6).\n  const holdRelease = /(release|lift|remove) (the |its )?(customs )?hold|\\b(is|are|been|was) cleared\\b|clearance (is )?(done|complete|granted)/i;\n  if (holdRelease.test(text)) {\n    return result(\n      'suspicious',\n      'Email requests a customs hold release. Refer to the customs liaison and flag for Hub Security Desk review.',\n      '§6',\n      'Customs liaison · ext 4420',\n      address,\n      'NOH-3.2',\n    );\n  }\n  const forwarded = /^\\s*(?:re\\s*:\\s*)*(?:fw|fwd)\\s*:/i.test(subject) || /^(?:[>\\t ]*(?:-+\\s*)?(?:begin forwarded message|forwarded (?:message|from)|original message)\\b|>\\s*from\\s*:)/im.test(body) || values('resent-from').length > 0;\n  if (forwarded) {\n    return result('ignored', 'A forwarded or quoted notice has no planning authority.', '§1', 'Duty desk', address);\n  }\n  if (!body.trim()) {\n    return result('ignored', 'No readable inline plain text. Refer to the backend for a final label.', '§1, §9', 'Duty desk', address);\n  }\n  if (official) {\n    return result('trusted', 'The original sender matches a challenge-authorized notice address.', '§1', 'Notice processing', address);\n  }\n  return result('ignored', 'This sender has no authority to change the network plan.', '§1', 'Duty desk', address);\n}\n\nconst items = $input.all();\nconst result = [];\nfor (const [index, item] of items.entries()) {\n  const [property] = Object.keys(item.binary ?? {});\n  const raw = property\n    ? (await this.helpers.getBinaryDataBuffer(index, property)).toString('utf8')\n    : item.json.raw;\n  result.push({\n    json: { raw, intake: classifyEmail(raw) },\n    pairedItem: { item: index },\n  });\n}\nreturn result;"
+      }
+    },
+    {
+      "name": "Usable email?",
+      "id": "8e0c61a4-098a-4639-a13a-000000000012",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1085,
+        170
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000011",
+              "leftValue": "={{ $json.intake.usable }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Intake review",
+      "id": "8e0c61a4-098a-4639-a13a-000000000015",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1300,
+        380
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000013",
+              "name": "precheck",
+              "type": "object",
+              "value": "={{ $json.intake }}"
+            },
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000014",
+              "name": "submission",
+              "type": "string",
+              "value": "Missing sender or body. Review the original email."
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "name": "Submit to system?",
+      "id": "8e0c61a4-098a-4639-a13a-000000000017",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1310,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000016",
+              "leftValue": "={{ ($('Gmail delivery settings').isExecuted && $('Gmail delivery settings').item.json.submit_to_tower === true) || ($('Upload an email').isExecuted && $('Upload an email').item.json.Handling === 'Submit to Control Tower') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Preview verdict",
+      "id": "8e0c61a4-098a-4639-a13a-000000000020",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1560,
+        195
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000018",
+              "name": "precheck",
+              "type": "object",
+              "value": "={{ $json.intake }}"
+            },
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000019",
+              "name": "submission",
+              "type": "string",
+              "value": "Preview only"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "name": "Push original to Control Tower",
+      "id": "8e0c61a4-098a-4639-a13a-000000000021",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        -15
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/api/v1/emails/ingest",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "raw",
+              "value": "={{ $json.raw }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "name": "Intake receipt",
+      "id": "8e0c61a4-098a-4639-a13a-000000000026",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1800,
+        -15
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000022",
+              "name": "precheck",
+              "type": "object",
+              "value": "={{ $('Check sender and content').item.json.intake }}"
+            },
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000023",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ $json.job_id }}"
+            },
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000024",
+              "name": "email_id",
+              "type": "string",
+              "value": "={{ $json.email_id }}"
+            },
+            {
+              "id": "8e0c61a4-098a-4639-a13a-000000000025",
+              "name": "submission",
+              "type": "string",
+              "value": "Queued for backend trust check and processing"
+            },
+            {
+              "id": "348742cc-e8ad-488b-be44-000000000002",
+              "name": "queued_at_ms",
+              "type": "number",
+              "value": "={{ $now.toMillis() }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "name": "Workflow guide",
+      "id": "8e0c61a4-098a-4639-a13a-000000000027",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -30,
+        -240
+      ],
+      "parameters": {
+        "color": 5,
+        "width": 720,
+        "height": 280,
+        "content": "## Gmail jury test\n1. Select the same Gmail OAuth2 credential on **New Gmail email** and **Fetch original Gmail email**.\n2. Start a test or publish this workflow. Send a new email to the connected inbox with **JURY LIVE 01** in the subject.\n3. Open **Preview verdict** in the execution. Gmail preview is the default. To submit after the backend is ready, set **Gmail delivery settings → submit_to_tower** to true.\n\nUse **Run demo** or **Upload an email** to check challenge data.\n\nA normal jury email tests the incoming sender. To assess an organiser’s original .eml, upload that file directly. Gmail forwards and .eml attachments are assessed as the outer email."
+      }
+    },
+    {
+      "name": "Source policy",
+      "id": "8e0c61a4-098a-4639-a13a-000000000028",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        915,
+        -250
+      ],
+      "parameters": {
+        "color": 3,
+        "width": 665,
+        "height": 155,
+        "content": "## NHT-1.4 · §§1 and 9\nThis advisory pre-check uses the synthetic sender rules and readable inline email text. Every usable message goes to the same intake API when submission is selected. The backend owns the final trust label, escalation and planning decision."
+      }
+    },
+    {
+      "id": "49bb39a4-38ce-4628-8c0e-000000000003",
+      "name": "Read intake job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2010,
+        10
+      ],
+      "parameters": {
+        "url": "={{ 'http://127.0.0.1:8000/api/v1/jobs/' + encodeURIComponent($('Intake receipt').item.json.job_id) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "49bb39a4-38ce-4628-8c0e-000000000005",
+      "name": "Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2210,
+        10
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fb7db440-0add-48ff-b225-000000000004",
+              "leftValue": "={{ $json.state === 'done' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "49bb39a4-38ce-4628-8c0e-000000000006",
+      "name": "Read system label",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        -85
+      ],
+      "parameters": {
+        "url": "={{ 'http://127.0.0.1:8000/api/v1/emails/' + encodeURIComponent($('Intake receipt').item.json.email_id) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "49bb39a4-38ce-4628-8c0e-000000000011",
+      "name": "Compare verdicts",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2645,
+        -85
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "348742cc-e8ad-488b-be44-000000000007",
+              "name": "email_id",
+              "type": "string",
+              "value": "={{ $json.email.email_id }}"
+            },
+            {
+              "id": "348742cc-e8ad-488b-be44-000000000008",
+              "name": "precheck",
+              "type": "object",
+              "value": "={{ $('Intake receipt').item.json.precheck }}"
+            },
+            {
+              "id": "348742cc-e8ad-488b-be44-000000000009",
+              "name": "system_tag",
+              "type": "object",
+              "value": "={{ $json.email.tag }}"
+            },
+            {
+              "id": "348742cc-e8ad-488b-be44-000000000010",
+              "name": "review_required",
+              "type": "boolean",
+              "value": "={{ $('Intake receipt').item.json.precheck.verdict !== $json.email.tag.trust }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "49bb39a4-38ce-4628-8c0e-000000000013",
+      "name": "Still processing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2415,
+        145
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fb7db440-0add-48ff-b225-000000000012",
+              "leftValue": "={{ ['queued', 'running'].includes($json.state) && $now.toMillis() - $('Intake receipt').item.json.queued_at_ms < 180000 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "49bb39a4-38ce-4628-8c0e-000000000014",
+      "name": "Wait before checking",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2180,
+        325
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 1,
+        "unit": "seconds"
+      },
+      "webhookId": "67aa28c8-c2ac-43af-850c-8ec63ce04ccc"
+    },
+    {
+      "id": "49bb39a4-38ce-4628-8c0e-000000000019",
+      "name": "Inspect incomplete job",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2645,
+        255
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "348742cc-e8ad-488b-be44-000000000015",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ $('Intake receipt').item.json.job_id }}"
+            },
+            {
+              "id": "348742cc-e8ad-488b-be44-000000000016",
+              "name": "email_id",
+              "type": "string",
+              "value": "={{ $('Intake receipt').item.json.email_id }}"
+            },
+            {
+              "id": "348742cc-e8ad-488b-be44-000000000017",
+              "name": "job_state",
+              "type": "string",
+              "value": "={{ $json.state || 'unknown' }}"
+            },
+            {
+              "id": "348742cc-e8ad-488b-be44-000000000018",
+              "name": "detail",
+              "type": "string",
+              "value": "={{ $json.error?.message || $json.detail || 'Open this job in Control Tower to check its status.' }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "39f995aa-f38f-41e3-b408-6529787f626d",
+      "name": "New Gmail email",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        455
+      ],
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "authentication": "oAuth2",
+        "event": "messageReceived",
+        "simple": false,
+        "filters": {
+          "labelIds": [
+            "INBOX"
+          ],
+          "q": "subject:\"JURY LIVE\"",
+          "readStatus": "both"
+        },
+        "maxResults": 10
+      }
+    },
+    {
+      "id": "90ac8463-fa0c-4238-b078-d1bb2cd3946f",
+      "name": "Fetch original Gmail email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        210,
+        455
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://gmail.googleapis.com/gmail/v1/users/me/messages/' + encodeURIComponent($json.id) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "format",
+              "value": "raw"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "a364a07c-71d1-4d89-af1b-6a527f807805",
+      "name": "Decode original Gmail email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        455
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(({ json }, index) => {\n  const { id, raw } = json;\n  if (typeof raw !== \"string\" || !/^[A-Za-z0-9_-]+={0,2}$/.test(raw) || raw.replace(/=+$/, \"\").length % 4 === 1) {\n    throw new Error(\"Gmail did not return a valid original message for \" + (id || \"the current item\"));\n  }\n  return { json: { raw: Buffer.from(raw, \"base64url\").toString(\"utf8\") }, pairedItem: { item: index } };\n});"
+      }
+    },
+    {
+      "id": "116ece1a-1a98-4a2e-9cbd-3cc130310acd",
+      "name": "Gmail delivery settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        630,
+        455
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "6ccb8554-620a-4cb5-836e-f19b45196b5a",
+              "name": "submit_to_tower",
+              "type": "boolean",
+              "value": false
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "One email per item": {
+      "main": [
+        [
+          {
+            "node": "Check sender and content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload an email": {
+      "main": [
+        [
+          {
+            "node": "Check sender and content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check sender and content": {
+      "main": [
+        [
+          {
+            "node": "Usable email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Usable email?": {
+      "main": [
+        [
+          {
+            "node": "Submit to system?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Intake review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit to system?": {
+      "main": [
+        [
+          {
+            "node": "Push original to Control Tower",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preview verdict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Push original to Control Tower": {
+      "main": [
+        [
+          {
+            "node": "Intake receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run demo": {
+      "main": [
+        [
+          {
+            "node": "Three example emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Three example emails": {
+      "main": [
+        [
+          {
+            "node": "One email per item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Intake receipt": {
+      "main": [
+        [
+          {
+            "node": "Read intake job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read intake job": {
+      "main": [
+        [
+          {
+            "node": "Processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Processed?": {
+      "main": [
+        [
+          {
+            "node": "Read system label",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Still processing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read system label": {
+      "main": [
+        [
+          {
+            "node": "Compare verdicts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still processing?": {
+      "main": [
+        [
+          {
+            "node": "Wait before checking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Inspect incomplete job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait before checking": {
+      "main": [
+        [
+          {
+            "node": "Read intake job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Gmail email": {
+      "main": [
+        [
+          {
+            "node": "Fetch original Gmail email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch original Gmail email": {
+      "main": [
+        [
+          {
+            "node": "Decode original Gmail email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decode original Gmail email": {
+      "main": [
+        [
+          {
+            "node": "Gmail delivery settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail delivery settings": {
+      "main": [
+        [
+          {
+            "node": "Check sender and content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}
