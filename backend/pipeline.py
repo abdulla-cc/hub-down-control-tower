@@ -59,13 +59,18 @@ def _categorise(t: TrustVerdict, ex: Extraction) -> tuple[str, str]:
         return "noise", "rules"
     if ex.is_notice:
         return "network_notice", "rules"
+    if t.trust == "trusted" and ex.problems:
+        # an authoritative sender describes a disruption we could not fully read: still a notice,
+        # flagged for a person (the problems become review reasons), never silently "noise"
+        return "network_notice", "rules"
     return "noise", "fallback"
 
 
 def _urgency(category: str, t: TrustVerdict, ex: Extraction) -> str:
     if t.trust == "suspicious" or category == "customs_request":
         return "high"
-    if category == "network_notice" and t.trust == "trusted" and (ex.candidates or ex.retractions or ex.extensions):
+    if category == "network_notice" and t.trust == "trusted" and (
+            ex.candidates or ex.retractions or ex.extensions or ex.problems):
         return "high"
     if category == "noise" and t.trust != "trusted":
         return "low"

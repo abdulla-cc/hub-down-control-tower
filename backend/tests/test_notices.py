@@ -163,3 +163,42 @@ def test_out_of_window_and_drill_are_not_events(cfg):
 def test_unknown_place_needs_review(cfg):
     p = run([mail("Chennai hub at 50% from 01 Dec 10:00 MYT to 01 Dec 20:00 MYT.")], cfg).processed["X001"]
     assert p.needs_review and "unknown_place" in p.extraction.uncertain
+
+
+# Unseen wording (the jury drops in emails we have never seen). Published 1 Dec 12:30 MYT = h12.5.
+UNSEEN = [
+    ("Noi Bai is heavily reduced from 15:00 ICT until 02 Dec 03:00 ICT.", ("hub_loss", "HAN", 16.0, 28.0, 0.4)),
+    ("Changi hub operating at 50% from 14:00 to 20:00 SGT.", ("hub_loss", "SIN", 14.0, 20.0, 0.5)),
+    ("Mactan capacity down 30% from Dec 1 16:00 PHT to Dec 2 04:00 PHT.", ("hub_loss", "CEB", 16.0, 28.0, 0.7)),
+    ("Halim at 60% from 1 December 2026 18:00 WIB until 2 December 2026 06:00 WIB.", ("hub_loss", "JKT", 19.0, 31.0, 0.6)),
+    ("Juanda reduced from 1 Dec, 20:00 WIB to 2 Dec, 08:00 WIB.", ("hub_loss", "SUB", 21.0, 33.0, 0.6)),
+    ("Penang hub at 40% from 18:00 on 1 Dec until 06:00 on 2 Dec MYT.", ("hub_loss", "PEN", 18.0, 30.0, 0.4)),
+    ("Bayan Lepas runs at 70% until tomorrow 06:00 MYT, starting 3 hours after this notice.", ("hub_loss", "PEN", 15.5, 30.0, 0.7)),
+    ("Taoyuan reduced by 20% from 1 Dec 1600 hrs to 2 Dec 0400 hrs CST.", ("hub_loss", "TPE", 16.0, 28.0, 0.8)),
+    ("Indira Gandhi at about half capacity from 1 Dec 6 pm IST until 2 Dec 6 am IST.", ("hub_loss", "DEL", 20.5, 32.5, 0.5)),
+    ("All road trucks Kuala Lumpur to Penang cancelled from 16:00 to 23:00 MYT.", ("cancellation", "KUL->PEN road", 16.0, 23.0, None)),
+    ("Changi at 50% from 22:00 to 04:00 SGT.", ("hub_loss", "SIN", 22.0, 28.0, 0.5)),  # end rolls to the next day
+]
+
+
+@pytest.mark.parametrize("body,want", UNSEEN, ids=[b[:40] for b, _ in UNSEEN])
+def test_unseen_time_wording(cfg, body, want):
+    raw = ("From: DHL Network Control <ops-control@dhl-network.example>\nTo: duty-desk@dhl-network.example\n"
+           f"Date: Tue, 01 Dec 2026 12:30:00 +0800\nSubject: Network notice\n\n{body}\n")
+    from backend.emails import parse_eml
+    e = parse_eml(raw, cfg.time, "dropin", fallback_id="D900")
+    evs = run([e], cfg).resolution.events
+    got = [(ev.kind, ev.hub or f"{ev.origin}->{ev.dest} {ev.mode}", round(ev.from_h, 2), round(ev.to_h, 2), ev.factor)
+           for ev in evs]
+    assert got == [want]
+
+
+def test_unreadable_trusted_notice_is_a_notice_for_review(cfg):
+    raw = ("From: DHL Network Control <ops-control@dhl-network.example>\nTo: duty-desk@dhl-network.example\n"
+           "Date: Tue, 01 Dec 2026 12:30:00 +0800\nSubject: Network notice\n\n"
+           "Noi Bai is heavily reduced from the usual handover until the night shift ends.\n")
+    from backend.emails import parse_eml
+    e = parse_eml(raw, cfg.time, "dropin", fallback_id="D901")
+    p = run([e], cfg).processed["D901"]
+    assert (p.category, p.trust.trust, p.urgency) == ("network_notice", "trusted", "high")
+    assert p.needs_review and any("window" in r for r in p.review_reasons)
