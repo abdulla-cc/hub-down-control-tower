@@ -243,13 +243,22 @@ class AppState:
         facts = {"candidates": [{k: v for k, v in c.__dict__.items() if k != "clause"} for c in ex.candidates],
                  "retracts": [r.ref for r in ex.retractions], "updates": [x.ref for x in ex.extensions],
                  "uncertain": ex.uncertain}
-        # Retrieved passages = the text of every section the steps cite (Screen 2, Team Handbook §3).
-        cited = list(dict.fromkeys(f"{s.rule_ref.doc_id} {s.rule_ref.section}" for s in steps if s.rule_ref))
+        acts = [a for a in self.actions.values() if e.email_id in a.source_email_ids]
+        # The draft reply or action text built for this email (Screen 2 "draft reply or action"):
+        # the customer reply if there is one, else the first drafted action (e.g. a security report).
+        drafted = next((a for a in acts if a.type == "customer_message" and a.draft_message), None) or next(
+            (a for a in acts if a.draft_message), None)
+        # Retrieved passages = the text of every section the steps and that draft cite (Screen 2, Team Handbook §3).
+        cited = list(dict.fromkeys([f"{s.rule_ref.doc_id} {s.rule_ref.section}" for s in steps if s.rule_ref]
+                                   + [f"{c.doc_id} {c.section}" for c in (drafted.rule_citations if drafted else [])
+                                      if c.doc_id and c.section]))
         passages = [p for p in (self.index.get(pid) for pid in cited) if p]
         return m.ProcessingTrace(
             steps=steps, extracted_facts=facts,
             event_changes=[m.EventChange(**c) for c in changes],
-            action_ids=[a.action_id for a in self.actions.values() if e.email_id in a.source_email_ids],
+            action_ids=[a.action_id for a in acts],
+            draft_reply=drafted.draft_message if drafted else None,
+            draft_by="rules" if drafted else None,
             retrieved_passages=[m.Passage(doc_id=p.doc_id, section=p.section, passage=p.text, score=1.0)
                                 for p in passages],
         )

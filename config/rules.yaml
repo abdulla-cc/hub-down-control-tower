@@ -98,9 +98,10 @@ rules:
     source: "NHT-1.4 §1"
     note: "NHT-1.4 names ops-control and carrier-portal; these are their addresses in data/inbox. Everything else is ignored for planning"
   notice.amount_words:
-    value: { "roughly half": 0.5, "slightly reduced": 0.8, "reduced": 0.6, "heavily reduced": 0.4, "severely reduced": 0.3 }
+    value: { "roughly half": 0.5, "about half": 0.5, "around half": 0.5, "approximately half": 0.5, "half capacity": 0.5,
+             "slightly reduced": 0.8, "reduced": 0.6, "heavily reduced": 0.4, "severely reduced": 0.3 }
     source: "NHT-1.4 §3"
-    note: "Remaining capacity factor"
+    note: "Remaining capacity factor. 'about/around/approximately half' and 'half capacity' are our reading of §3's 'roughly half' (§3 itself uses 'about' as a hedge: 'operating at about 60%')"
   notice.range_takes:         { value: "lower", source: "NHT-1.4 §3", note: "between 60 and 80 percent -> 0.60" }
   notice.event_days:          { value: ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"], source: "NHT-1.4 §8", note: "Dates outside are non-events" }
   notice.closed_factor:       { value: 0.0, source: "NHT-1.4 §3", note: "Our reading: 'closed' / 'shut' = 0% remains (not listed in §3; marked uncertain)" }

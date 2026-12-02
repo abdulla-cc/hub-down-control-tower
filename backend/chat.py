@@ -306,8 +306,9 @@ class Tower:
                 current.append(src)
         pinned_sources = list(current)
         seen = {c.sid for c in current}
-        current += [_kb(h.passage, h.score) for h in res.current if h.passage.pid not in seen]
         top = res.current[0].score if res.current else 0.0
+        # the passages that answer, not their weaker neighbours (fewer, sharper citations)
+        current += [_kb(h.passage, h.score) for h in res.current if h.passage.pid not in seen and h.score >= 0.35 * top]
         older = [_kb(h.passage, h.score) for h in res.older if h.score >= 0.5 * top]
 
         if not facts and not pinned_sources and res.not_found:
