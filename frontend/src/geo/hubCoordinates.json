@@ -1,0 +1,162 @@
+[
+  {
+    "code": "KUL",
+    "location": "Kuala Lumpur",
+    "airport": "Kuala Lumpur International Airport",
+    "iata": "KUL",
+    "icao": "WMKK",
+    "latitude": 2.74558,
+    "longitude": 101.709999,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "PEN",
+    "location": "Penang",
+    "airport": "Penang International Airport",
+    "iata": "PEN",
+    "icao": "WMKP",
+    "latitude": 5.296303,
+    "longitude": 100.276185,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "SIN",
+    "location": "Singapore",
+    "airport": "Singapore Changi Airport",
+    "iata": "SIN",
+    "icao": "WSSS",
+    "latitude": 1.35019,
+    "longitude": 103.994003,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "BKK",
+    "location": "Bangkok",
+    "airport": "Suvarnabhumi Airport",
+    "iata": "BKK",
+    "icao": "VTBS",
+    "latitude": 13.6811,
+    "longitude": 100.747002,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "JKT",
+    "location": "Jakarta Halim",
+    "airport": "Halim Perdanakusuma International Airport",
+    "iata": "HLP",
+    "icao": "WIHH",
+    "latitude": -6.266989,
+    "longitude": 106.890318,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "MNL",
+    "location": "Manila",
+    "airport": "Ninoy Aquino International Airport",
+    "iata": "MNL",
+    "icao": "RPLL",
+    "latitude": 14.5086,
+    "longitude": 121.019997,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "HKG",
+    "location": "Hong Kong",
+    "airport": "Hong Kong International Airport",
+    "iata": "HKG",
+    "icao": "VHHH",
+    "latitude": 22.31184,
+    "longitude": 113.914862,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "TPE",
+    "location": "Taipei",
+    "airport": "Taiwan Taoyuan International Airport",
+    "iata": "TPE",
+    "icao": "RCTP",
+    "latitude": 25.0777,
+    "longitude": 121.233002,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "SGN",
+    "location": "Ho Chi Minh City",
+    "airport": "Tan Son Nhat International Airport",
+    "iata": "SGN",
+    "icao": "VVTS",
+    "latitude": 10.8188,
+    "longitude": 106.652,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "HAN",
+    "location": "Hanoi",
+    "airport": "Noi Bai International Airport",
+    "iata": "HAN",
+    "icao": "VVNB",
+    "latitude": 21.221201,
+    "longitude": 105.806999,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "DAC",
+    "location": "Dhaka",
+    "airport": "Hazrat Shahjalal International Airport",
+    "iata": "DAC",
+    "icao": "VGHS",
+    "latitude": 23.843347,
+    "longitude": 90.397783,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "BOM",
+    "location": "Mumbai",
+    "airport": "Chhatrapati Shivaji Maharaj International Airport",
+    "iata": "BOM",
+    "icao": "VABB",
+    "latitude": 19.088699,
+    "longitude": 72.867897,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "DEL",
+    "location": "Delhi",
+    "airport": "Indira Gandhi International Airport",
+    "iata": "DEL",
+    "icao": "VIDP",
+    "latitude": 28.55563,
+    "longitude": 77.09519,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "CGK",
+    "location": "Jakarta Soekarno-Hatta",
+    "airport": "Soekarno-Hatta International Airport",
+    "iata": "CGK",
+    "icao": "WIII",
+    "latitude": -6.12557,
+    "longitude": 106.655998,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "SUB",
+    "location": "Surabaya",
+    "airport": "Juanda International Airport",
+    "iata": "SUB",
+    "icao": "WARR",
+    "latitude": -7.37983,
+    "longitude": 112.787003,
+    "coordinateSource": "OurAirports airports.csv"
+  },
+  {
+    "code": "CEB",
+    "location": "Cebu",
+    "airport": "Mactan Cebu International Airport",
+    "iata": "CEB",
+    "icao": "RPVM",
+    "latitude": 10.309261,
+    "longitude": 123.97974,
+    "coordinateSource": "OurAirports airports.csv"
+  }
+]
