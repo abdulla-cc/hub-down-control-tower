@@ -157,8 +157,10 @@ def chunk_document(path: Path) -> list[Passage]:
                 q = None
     else:
         for i, ln in enumerate(x for x in body if x.strip()):
+            numbered = re.match(r"(\d+)\.\s+(.+)", ln)
             m = re.match(r"([A-Z][A-Za-z' (),]{2,60}):\s+(.+)", ln)
-            add(m.group(1).strip() if m else f"line {i + 1}", m.group(1).strip() if m else "", ln)
+            section = f"§{numbered.group(1)}" if numbered else m.group(1).strip() if m else f"line {i + 1}"
+            add(section, m.group(1).strip() if m else "", ln)
     return out
 
 
@@ -308,7 +310,8 @@ class Index:
 
 
 def build_index(network: Network, emails: list[RawEmail], kb_dir: Path = KB_DIR,
-                extra: list[Passage] | None = None) -> Index:
+                extra: list[Passage] | None = None,
+                extra_register: list[Passage] | None = None) -> Index:
     """KB + emails + alias tables (+ plan passages once the planner exists), plus the document register."""
     return Index(kb_passages(kb_dir) + email_passages(emails) + alias_passages(network) + (extra or []),
-                 register=document_register(kb_dir))
+                 register=document_register(kb_dir) + (extra_register or []))

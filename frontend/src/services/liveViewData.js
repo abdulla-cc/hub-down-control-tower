@@ -77,14 +77,20 @@ export function createLiveNetworkProvider(snapshot, events = []) {
     return {
       type: event.kind === 'hub_loss' ? 'hub' : 'cancel', hub: event.hub,
       origin: event.origin, dest: event.dest, mode: event.mode, factor: event.factor,
-      from: event.from_h, to: event.to_h, published: created?.at_h ?? 0,
+      from: event.from_h, to: event.to_h, statedTo: event.stated_to_h ?? event.to_h, published: created?.at_h ?? 0,
       voidAt: voided?.at_h, source: event.source_email_id, history, eventId: event.event_id,
     };
   });
   const effectiveEvent = (event, hour) => {
     if (event.published > hour || (event.voidAt !== undefined && hour >= event.voidAt)) return null;
     const latest = event.history?.filter((entry) => entry.at_h <= hour && entry.change !== 'retracted' && entry.change !== 'replaced').at(-1);
-    return { ...event, source: latest?.email_id || event.source };
+    let to = event.statedTo;
+    for (const entry of event.history || []) {
+      if (entry.at_h > hour || entry.change !== 'extended') continue;
+      const end = entry.note?.match(/->\s*h?([\d.]+)/);
+      if (end) to = Number(end[1]);
+    }
+    return { ...event, to, source: latest?.email_id || event.source };
   };
   const activeEventsAt = (hour) => {
     // The timeline moves more often than network snapshots arrive. Event history

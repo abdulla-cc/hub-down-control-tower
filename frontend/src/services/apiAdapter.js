@@ -11,11 +11,11 @@ export class ApiError extends Error {
 }
 
 async function request(path, options = {}) {
-  const { body, ...rest } = options;
+  const { body, form, ...rest } = options;
   const response = await fetch(`${API_BASE}${path}`, {
     ...rest,
     headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...rest.headers },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(form !== undefined ? { body: form } : body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   let payload;
   try { payload = await response.json(); } catch { payload = null; }
@@ -27,6 +27,8 @@ const encode = (value) => encodeURIComponent(String(value));
 
 export const apiAdapter = {
   health: () => request('/health'),
+  releaseStatus: () => request('/releases'),
+  release: (file) => { const form = new FormData(); form.append('file', file); return request('/releases', { method: 'POST', form }); },
   meta: () => request('/meta'),
   clock: () => request('/clock'),
   setClock: (update) => request('/clock', { method: 'POST', body: update }),

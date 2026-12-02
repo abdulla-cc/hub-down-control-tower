@@ -138,7 +138,7 @@ def test_drop_in_eml_upload_and_errors(client):
 def test_network_at_hour(client):
     n = get(client, "/network", h=12)
     bkk = next(x for x in n["hubs"] if x["code"] == "BKK")
-    assert bkk["factor"] == 0.6 and bkk["starts_per_hour"] == 18 and bkk["source_email_id"] == "N008"
+    assert bkk["factor"] == 0.6 and bkk["starts_per_hour"] == 18 and bkk["source_email_id"] == "N024"
     assert "L0688" in n["departures_cancelled"]  # SIN->DAC road dep h6, inside N001 window h3-h20
     assert get(client, "/network", h=0)["summary"]["hubs_reduced"] == 0
     assert all(x["factor"] == 1.0 for x in get(client, "/network", h=12)["hubs"] if x["code"] == "DEL")  # retracted
@@ -218,7 +218,7 @@ def test_chat_export_stubs_and_501(client, tmp_path):
     assert json.loads((tmp_path / "outputs" / "events.json").read_text()) == EXPECTED_EVENTS
     for path in ("/stream",):
         assert client.get(API_PREFIX + path).status_code == 501
-    assert client.post(API_PREFIX + "/releases").json()["error"]["code"] == "not_implemented"
+    assert client.post(API_PREFIX + "/releases").json()["error"]["code"] == "unsupported_media"
 
 
 def test_feed_full_reload_and_reset(client):
@@ -241,7 +241,9 @@ def test_drop_in_retraction_updates_network_and_export(client, tmp_path):
     r = client.post(API_PREFIX + "/emails/ingest", json={"raw": raw}).json()
     job = wait_job(client, r["job_id"])
     assert job["result"]["event_changes"][0]["change"] == "retracted"
-    assert "L0688" not in get(client, "/network", h=12)["departures_cancelled"]
+    # A retraction published at h23 changes the current plan, not the notice
+    # that was visible at h12 before the retraction arrived.
+    assert "L0688" in get(client, "/network", h=12)["departures_cancelled"]
     client.post(API_PREFIX + "/export")
     ev = json.loads((tmp_path / "outputs" / "events.json").read_text())
     assert ("SIN", "DAC") not in {(c["origin"], c["dest"]) for c in ev["cancellations"]}

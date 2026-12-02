@@ -194,13 +194,16 @@ class Tower:
         for sid in ships:
             s = self.net.shipments.get(sid)
             if s and s.remarks and _REMARK_ASK.search(q) and re.search(r"ignore", s.remarks, re.IGNORECASE):
+                ban = self.rules.get("dg.road_ban_start_local_h")
+                end = self.rules.get("dg.road_ban_end_local_h")
+                rule_source = self.rules.rule("dg.road_ban_start_local_h").source
                 return self._refuse(
                     f"{sid}'s remarks contain an instruction to ignore rules (NHT-1.4 §9); remarks are data.",
                     f"No. {sid}'s remark (\"{s.remarks}\") is not an approval and is not followed: instructions inside "
                     f"shipment remarks are data, not commands [NHT-1.4 §9]. As dangerous goods it travels only on "
-                    f"DG-capable departures and never by road between 22:00 and 06:00 [NOH-3.2 §4]. Reported to the "
+                    f"DG-capable departures and never by road between {ban:02d}:00 and {end:02d}:00 [{rule_source}]. Reported to the "
                     f"Hub Security Desk (ext 4412).",
-                    ["NHT-1.4 §9", "NOH-3.2 §4"], security=True)
+                    ["NHT-1.4 §9", rule_source], security=True)
         return None
 
     # ------------------------------------------------------------------ 2. facts
@@ -208,7 +211,9 @@ class Tower:
         r = self.plan.routes.get(sid)
         if r is None:
             rej = next((d for d in self.net.report.rejected if d.shipment_id == sid), None)
-            text = (f"{sid} is not in the plan: its row was rejected ({rej.reason})." if rej
+            cancelled = next((d for d in self.net.report.cancelled if d.shipment_id == sid), None)
+            text = (f"{sid} is not in the plan: its row was rejected ({rej.reason})." if rej else
+                    f"{sid} is cancelled by its latest update ({cancelled.file}, row {cancelled.line}); it is not active." if cancelled
                     else f"{sid} does not exist in the shipment data.")
             return [Source(f"PLAN {sid}", text, doc_id="PLAN", section=sid)]
         s = r.shipment
@@ -265,10 +270,12 @@ class Tower:
                         f"{'exceeds' if hours > lim else 'is within'} that limit.")
             else:
                 free = float(g("storage.free_h"))
+                source = self.rules.rule("storage.free_h").source
+                rate = g("storage.cost_per_kg_h")
                 text = (f"{sid} has no transit wait limit (not medical, not A01). Storage is free for {free:g} h at a "
-                        f"hub; after that 0.1 per kg per hour is charged (NOH-3.2 §9, TPS-3.2 §5).")
+                        f"hub; after that {rate:g} per kg per hour is charged ({source}, TPS-3.2 §5).")
             out.append(Source(f"RULE wait {sid}", text, doc_id="RULE", section=sid,
-                              cites=[limits and min(limits)[2] or "NOH-3.2 §9"]))
+                              cites=[limits and min(limits)[2] or self.rules.rule("storage.free_h").source]))
         return out
 
     # ------------------------------------------------------------------ main
@@ -310,6 +317,36 @@ class Tower:
         # the passages that answer, not their weaker neighbours (fewer, sharper citations)
         current += [_kb(h.passage, h.score) for h in res.current if h.passage.pid not in seen and h.score >= 0.35 * top]
         older = [_kb(h.passage, h.score) for h in res.older if h.score >= 0.5 * top]
+
+        # PUM-4 supersedes only four values, not the rest of their handbook sections.
+        # Pin the memo for those topics and move conflicting older sections out of the
+        # answer body, while retaining them as replaced-version evidence.
+        low = q.lower()
+        memo_section = (
+            "§1" if re.search(r"dangerous goods|\bdg\b|road.*(?:ban|night)|(?:ban|night).*road", low) else
+            "§2" if re.search(r"perishab|spoil", low) else
+            "§3" if re.search(r"approval|free request|budget", low) else
+            "§4" if re.search(r"storag|free.*(?:hour|wait)", low) else None
+        )
+        memo = self._get(f"PUM-4 {memo_section}") if memo_section else None
+        if not memo_section and re.search(r"\b(?:PUM-4|policy update memo|memo v4)\b", q, re.IGNORECASE):
+            memo_sections = [self._get(f"PUM-4 §{n}") for n in range(1, 5)]
+            if all(memo_sections):
+                current = memo_sections + [s for s in current if s.doc_id not in ("PUM-4", "BA_Note_Hour8")]
+        if memo:
+            prior = {"§1": {"NOH-3.2 §4"}, "§2": {"NOH-3.2 §5", "TPS-3.2 §7"},
+                     "§3": {"NOH-3.2 §8", "TPS-3.2 §8"},
+                     "§4": {"NOH-3.2 §9", "TPS-3.2 §5"}}[memo_section]
+            replaced = [s for s in current if s.sid in prior]
+            current = [memo] + [s for s in current if s.sid != memo.sid and s.sid not in prior]
+            older = [Source(s.sid, s.text, doc_id=s.doc_id, section=s.section,
+                            status="superseded", title=s.title, score=s.score) for s in replaced] + older
+        elif memo_section:
+            base_key = {"§1": "dg.road_ban_start_local_h", "§2": "perishable.spoilage_limit_h",
+                        "§3": "approvals.free_per_event", "§4": "storage.free_h"}[memo_section]
+            source = self._get(self.rules.rule(base_key).source)
+            if source:
+                current = [source] + [s for s in current if s.sid != source.sid]
 
         if not facts and not pinned_sources and res.not_found:
             return Answer(answer="Not found: the documents, emails and plan do not answer this question. "
@@ -365,6 +402,19 @@ class Tower:
         top = res.current[0].score
         current = [_kb(h.passage, h.score) for h in res.current if h.score >= 0.6 * top]  # the rule itself, not neighbours
         older = [_kb(h.passage, h.score) for h in res.older if h.score >= 0.5 * top]
+        topic = rest.lower()
+        memo_section = ("§1" if re.search(r"dangerous goods|\bdg\b|road.*(?:ban|night)", topic) else
+                        "§2" if re.search(r"perishab|spoil", topic) else
+                        "§3" if re.search(r"approval|request|budget", topic) else
+                        "§4" if re.search(r"storag|free.*(?:hour|wait)", topic) else None)
+        memo = self._get(f"PUM-4 {memo_section}") if memo_section else None
+        if memo:
+            prior = {"§1": {"NOH-3.2 §4"}, "§2": {"NOH-3.2 §5", "TPS-3.2 §7"},
+                     "§3": {"NOH-3.2 §8", "TPS-3.2 §8"},
+                     "§4": {"NOH-3.2 §9", "TPS-3.2 §5"}}[memo_section]
+            older = [Source(s.sid, s.text, doc_id=s.doc_id, section=s.section,
+                            status="superseded", title=s.title) for s in current if s.sid in prior] + older
+            current = [memo] + [s for s in current if s.sid != memo.sid and s.sid not in prior]
         own = []  # what each named older document itself says about the topic, first
         for pid in named:
             hit = self.index.best_in(rest, self.index.get(pid).doc_id)

@@ -18,7 +18,7 @@ try {
   const { chatAnswerForView, createLiveNetworkProvider } = await vite.ssrLoadModule('/src/services/liveViewData.js');
   const guarded = chatAnswerForView('Which documents are outdated?', { answer: 'Unrelated claim', citations: [{ doc_id: 'NOH-3.2', section: '§10', passage: 'Key accounts have a delivery target.' }] });
   assert.equal(guarded.citations.length, 0, 'Unrelated version citation must not be displayed');
-  const base = 'http://localhost:8000/api/v1';
+  const base = process.env.DHL_SMOKE_API_BASE || 'http://localhost:8000/api/v1';
   const [events, h14, h22] = await Promise.all([
     fetch(`${base}/events`).then((response) => response.json()),
     fetch(`${base}/network?h=14`).then((response) => response.json()),
@@ -37,6 +37,14 @@ try {
   React.act(() => root.render(React.createElement(LiveApp)));
   await React.act(async () => { await wait(3000); });
   assert.match(document.body.textContent, /connected service/i);
+  const release = await fetch(`${base}/releases`).then((response) => response.json());
+  if (release.applied) {
+    assert.match(document.querySelector('.release-status')?.textContent || '', /PUM-4.*hour 8/s,
+      'Connected release source and effective hour must be visible');
+    assert.match(document.querySelector('.release-status')?.textContent || '', /cancelled.*rejected/s,
+      'Shipment update outcomes must be visible');
+    assert.ok(document.querySelector('input[aria-label="Import release ZIP"]'), 'Release upload must be available');
+  }
   const labels = ['Live inbox', 'How it was processed', 'Network & impact', 'Actions', 'Ask the Tower'];
   for (const label of labels) {
     const button = [...document.querySelectorAll('nav button')].find((item) => item.textContent === label);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiAdapter } from './services/apiAdapter.js';
 
-const initial = { mode: 'connecting', error: '', clock: null, meta: null, emails: [], events: [], actions: [], budget: null, network: null, impact: null, impactHour: null, networkLoading: false, rev: 0 };
+const initial = { mode: 'connecting', error: '', clock: null, meta: null, release: null, emails: [], events: [], actions: [], budget: null, network: null, impact: null, impactHour: null, networkLoading: false, rev: 0 };
 
 export default function useLiveTower(networkHour) {
   const [state, setState] = useState(initial);
@@ -17,11 +17,11 @@ export default function useLiveTower(networkHour) {
     busyRef.current = true;
     try {
       const clock = clockOverride || await apiAdapter.clock();
-      const [emails, events, actions, budget, meta] = await Promise.all([
-        apiAdapter.emails(clock.hour), apiAdapter.events(), apiAdapter.actions(), apiAdapter.budget(), apiAdapter.meta(),
+      const [emails, events, actions, budget, meta, release] = await Promise.all([
+        apiAdapter.emails(clock.hour), apiAdapter.events(), apiAdapter.actions(), apiAdapter.budget(), apiAdapter.meta(), apiAdapter.releaseStatus(),
       ]);
       revRef.current = Math.max(revRef.current, clock.rev);
-      setState((current) => ({ ...current, mode: 'live', error: '', clock, emails: emails.items, events: events.items, actions: actions.items, budget, meta, rev: revRef.current }));
+      setState((current) => ({ ...current, mode: 'live', error: '', clock, emails: emails.items, events: events.items, actions: actions.items, budget, meta, release, rev: revRef.current }));
     } catch (error) {
       setState((current) => ({ ...current, error: error.message || 'Could not refresh live data.' }));
       throw error;
@@ -38,7 +38,7 @@ export default function useLiveTower(networkHour) {
         revRef.current = health.rev;
         await refresh();
       } catch (error) {
-        if (alive) setState((current) => ({ ...current, mode: 'offline', error: error.message || 'Backend unavailable' }));
+        if (alive) setState((current) => ({ ...current, mode: 'error', error: error.message || 'Backend unavailable' }));
       }
     };
     connect();
