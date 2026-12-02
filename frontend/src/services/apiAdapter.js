@@ -44,6 +44,16 @@ export const apiAdapter = {
   shipment: (id) => request(`/shipments/${encode(id)}`),
   chat: (question, history = [], context = {}) => request('/chat', { method: 'POST', body: { question, history, context } }),
   export: () => request('/export', { method: 'POST' }),
+  downloadExport: async () => {
+    const response = await fetch(`${API_BASE}/export/download`, { method: 'POST', headers: { Accept: 'application/zip' } });
+    if (!response.ok) {
+      let payload;
+      try { payload = await response.json(); } catch { payload = null; }
+      throw new ApiError(payload?.error?.message || `Export failed (${response.status})`, response.status, payload?.error?.code);
+    }
+    return { blob: await response.blob(), filename: 'control-tower-export.zip',
+      planRev: response.headers.get('X-Plan-Revision') };
+  },
   changes: (rev) => request(`/changes?since_rev=${encode(rev)}`),
   decide: (id, decision, by, reason) => request(`/actions/${encode(id)}/${decision === 'Accepted' ? 'accept' : 'reject'}`, {
     method: 'POST', body: decision === 'Accepted' ? { by } : { by, reason },

@@ -3,7 +3,9 @@ build on (clock, change feed, drop-in, accept → budget → routing) work end t
 
 from __future__ import annotations
 
+import io
 import json
+import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -216,6 +218,13 @@ def test_chat_export_stubs_and_501(client, tmp_path):
     approvals = (tmp_path / "outputs" / "approvals.csv").read_text().splitlines()
     assert approvals and all(a.startswith(("S", "leg:L")) for a in approvals)
     assert json.loads((tmp_path / "outputs" / "events.json").read_text()) == EXPECTED_EVENTS
+    downloaded = client.post(API_PREFIX + "/export/download")
+    assert downloaded.status_code == 200 and downloaded.headers["content-type"] == "application/zip"
+    assert downloaded.headers["x-plan-revision"] == str(e["plan_rev"])
+    with zipfile.ZipFile(io.BytesIO(downloaded.content)) as archive:
+        assert set(archive.namelist()) == {"plan.csv", "approvals.csv", "events.json"}
+        for name in archive.namelist():
+            assert archive.read(name) == (tmp_path / "outputs" / name).read_bytes()
     for path in ("/stream",):
         assert client.get(API_PREFIX + path).status_code == 501
     assert client.post(API_PREFIX + "/releases").json()["error"]["code"] == "unsupported_media"
