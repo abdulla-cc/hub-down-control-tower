@@ -549,6 +549,9 @@ File formats are fixed by CLAUDE.md ("Required export") and are the backend's re
 
 Errors: `503 not_ready` (plan recomputing).
 
+### 5.19a `POST /export/download`
+Generates the same current export and returns `control-tower-export.zip` as an attachment containing `plan.csv`, `approvals.csv`, and `events.json`. The response is `application/zip` and includes `X-Plan-Revision`. The browser's Export plan button uses this endpoint so the generated files are saved on the user's laptop; `POST /export` remains available for integrations that need file metadata and the backend `outputs/` files.
+
 ### 5.20 `GET /changes?since_rev=`
 Polling feed (required). This is the "what changed since version N" call. The frontend polls it **every 1 s** with the last `rev` it saw.
 Response: **ChangeFeed** (§6.14).

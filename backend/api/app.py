@@ -9,14 +9,16 @@ not shapes. Start: ``python -m backend`` → http://localhost:8000/docs
 from __future__ import annotations
 
 import csv
+import io
 import json
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -68,7 +70,8 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
     app = FastAPI(title="Hub Down Control Tower API", version="0.3",
                   description="Contract: docs/INTERFACE_CONTRACT.md")
     app.state.tower = state
-    app.add_middleware(CORSMiddleware, allow_origins=DEV_ORIGINS, allow_methods=["*"], allow_headers=["*"])
+    app.add_middleware(CORSMiddleware, allow_origins=DEV_ORIGINS, allow_methods=["*"], allow_headers=["*"],
+                       expose_headers=["Content-Disposition", "X-Plan-Revision"])
 
     # ------------------------------------------------------------------ error envelope (contract §2)
     @app.exception_handler(StarletteHTTPException)
@@ -430,6 +433,20 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
             plan_rev=state.plan_rev, written_iso=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
             warnings=[],
         )
+
+    @api.post("/export/download")
+    def download_export():
+        """Generate a fresh export and return its three files in one browser download."""
+        with state.lock:
+            result = export()
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name in ("plan.csv", "approvals.csv", "events.json"):
+                    archive.write(outputs_dir / name, arcname=name)
+        return Response(content=buffer.getvalue(), media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="control-tower-export.zip"',
+            "X-Plan-Revision": str(result.plan_rev),
+        })
 
     # ------------------------------------------------------------------ 5.20–5.22 changes, stream, releases
     @api.get("/changes", response_model=m.ChangeFeed)
