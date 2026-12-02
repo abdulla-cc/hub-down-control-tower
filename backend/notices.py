@@ -26,14 +26,32 @@ from backend.timeutil import TimeConfig, to_hours
 
 MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
-_MON = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
+        r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?![a-z])")
 
+# Timestamps in notice text (NHT-1.4 §4). Unseen notices word times in many ways, so the
+# parts are read separately: a date ("1 Dec", "Dec 1", "1 December 2026", "01/12/2026"),
+# a clock time ("18:00", "1600 hrs", "6 pm") and a relative day ("today", "tomorrow").
+_YEAR = r"(?:,?\s+20\d\d)"  # a year is never a clock time ("1 December 2026 18:00")
+_DATE = (rf"(?:\d{{1,2}}(?:st|nd|rd|th)?\s+{_MON}{_YEAR}?|{_MON}\s+\d{{1,2}}(?:st|nd|rd|th)?(?![\d:]){_YEAR}?"
+         r"|\d{1,2}/\d{1,2}(?:/\d{4})?(?![\d/]))")
+_CLOCK = (r"(?:(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[ap]\.?m\.?)?(?:\s*(?:hrs|h)\b)?"  # 18:00, 6:30 pm
+          r"|(?:[01]\d|2[0-3])[0-5]\d\s*(?:hrs|hours|h)\b"  # 1600 hrs
+          r"|(?:1[0-2]|0?[1-9])\s*[ap]\.?m\.?(?![a-z]))")  # 6 pm
+_CLOCK_AFTER_DATE = _CLOCK + r"|(?:[01]?\d|2[0-3])(?:[0-5]\d)?(?:\s*(?:hrs|h)\b)?(?![\d:%])"  # "1 Dec 18", "1 Dec 1600"
+_ZONE_GAP = r"(?:\s*\(?[A-Z]{1,4}\)?)?"
 _TS = re.compile(
     r"(?P<iso>\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)"
-    r"|(?P<dmy>\b(?P<d1>\d{1,2})/(?P<m1>\d{1,2})(?:/(?P<y1>\d{4}))?\s+(?P<h1>\d{1,2}):?(?P<mi1>\d{2})\b)"
-    rf"|(?P<dmon>\b(?P<d2>\d{{1,2}})\s+(?P<mon>{_MON})\s+(?P<h2>\d{{1,2}})(?::(?P<mi2>\d{{2}}))?\s*(?P<ampm>am|pm)?)",
+    rf"|(?P<a_date>\b{_DATE}),?\s*(?:at\s+)?(?P<a_time>{_CLOCK_AFTER_DATE})"
+    rf"|(?P<b_time>\b{_CLOCK})(?P<b_zone>{_ZONE_GAP}),?\s+(?:on\s+)?(?:the\s+)?(?P<b_date>{_DATE})"
+    rf"|\b(?P<c_rel>today|tonight|tomorrow)\s+(?:at\s+)?(?P<c_time>{_CLOCK})"
+    rf"|(?P<d_time>\b{_CLOCK})\s+(?P<d_rel>today|tonight|tomorrow)\b"
+    rf"|(?P<e_time>\b{_CLOCK})",
     re.IGNORECASE,
 )
+_CLOCK_PARTS = re.compile(r"(\d{1,2})(?::?(\d{2}))?\s*(?:([ap])\.?m)?", re.IGNORECASE)
+_DATE_PARTS = re.compile(rf"(?:(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<mon1>{_MON})|(?P<mon2>{_MON})\s+(?P<d2>\d{{1,2}})"
+                         r"|(?P<d3>\d{1,2})/(?P<m3>\d{1,2})(?:/(?P<y3>\d{4}))?)(?:,?\s+(?P<y>20\d\d))?", re.IGNORECASE)
 _LABEL = re.compile(r"\s*\(?(?P<label>[A-Z]{1,4})\b\)?")
 _DATE_ONLY = re.compile(rf"\b(?P<d>\d{{1,2}})\s+(?P<mon>{_MON})(?![a-z])", re.IGNORECASE)
 _DATE_DMY = re.compile(r"\b(?P<d>\d{1,2})/(?P<m>\d{1,2})(?:/(?P<y>\d{4}))?\b")
@@ -273,46 +291,92 @@ def find_hubs(text: str, cfg: NoticeConfig) -> list[tuple[int, int, str]]:
     return sorted(spans)
 
 
-def _ts_hours(m: re.Match, label: str | None, cfg: NoticeConfig) -> float:
-    tz = cfg.time.zones.get(label, cfg.time.default_tz) if label else cfg.time.default_tz
-    year = cfg.time.start.year
-    if m.group("iso"):
-        dt = datetime.fromisoformat(m.group("iso"))
-        return to_hours(dt if dt.tzinfo else dt.replace(tzinfo=tz), cfg.time)
-    if m.group("dmy"):
-        dt = datetime(int(m.group("y1") or year), int(m.group("m1")), int(m.group("d1")),
-                      int(m.group("h1")), int(m.group("mi1")), tzinfo=tz)
-        return to_hours(dt, cfg.time)
-    hour = int(m.group("h2"))
-    ampm = (m.group("ampm") or "").lower()
-    if ampm == "pm" and hour < 12:
+def _clock(text: str) -> tuple[int, int] | None:
+    m = _CLOCK_PARTS.search(text)
+    if not m:
+        return None
+    hour, minute, ampm = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower()
+    if ampm == "p" and hour < 12:
         hour += 12
-    if ampm == "am" and hour == 12:
+    if ampm == "a" and hour == 12:
         hour = 0
-    dt = datetime(year, MONTHS[m.group("mon")[:3].lower()], int(m.group("d2")), hour, int(m.group("mi2") or 0),
-                  tzinfo=tz)
-    return to_hours(dt, cfg.time)
+    return (hour, minute) if hour < 24 and minute < 60 else None
 
 
-def find_times(text: str, cfg: NoticeConfig) -> tuple[list[tuple[int, float]], bool]:
-    """Absolute timestamps in a clause as (position, hours). A timestamp without a zone
-    takes the label of the next labelled one in the clause (\"06:00 to 18:00 MYT\");
-    with none at all it is MYT. Returns (times, any_without_label)."""
-    found = []
+def _date(text: str, year: int) -> tuple[int, int, int] | None:
+    m = _DATE_PARTS.search(text)
+    if not m:
+        return None
+    y = int(m.group("y") or m.group("y3") or year)
+    if m.group("d3"):
+        return y, int(m.group("m3")), int(m.group("d3"))
+    mon = m.group("mon1") or m.group("mon2")
+    return y, MONTHS[mon[:3].lower()], int(m.group("d1") or m.group("d2"))
+
+
+def _zone_label(text: str, pos: int, cfg: NoticeConfig) -> str | None:
+    lm = _LABEL.match(text, pos)
+    return lm.group("label").upper() if lm and lm.group("label").upper() in cfg.zones else None
+
+
+def find_times(text: str, cfg: NoticeConfig, published_h: float | None = None) -> tuple[list[tuple[int, float]], bool]:
+    """Absolute timestamps in a clause as (position, hours) (NHT-1.4 §4).
+
+    Zone: the label right after the timestamp; without one, the label of the next labelled
+    timestamp in the clause ("06:00 to 18:00 MYT"); with none at all, MYT.
+    Date: as written; "today"/"tomorrow" count from the notice's published day; a clock time
+    without a date takes the date of the timestamp before it in the clause (or the published
+    day), and rolls to the next day if it would otherwise end before that timestamp
+    ("from 22:00 to 04:00"). Returns (times, any_without_label)."""
+    year = cfg.time.start.year
+    found = []  # (match, label, explicit date (y, m, d) or None, day offset or None, clock)
     for m in _TS.finditer(text):
-        label = None
-        if not m.group("iso"):
-            lm = _LABEL.match(text, m.end())
-            if lm and lm.group("label").upper() in cfg.zones:
-                label = lm.group("label").upper()
-        found.append((m, label))
+        if m.group("iso"):
+            found.append((m, None, None, None, None))
+            continue
+        label = _zone_label(text, m.end(), cfg) or (
+            _zone_label(m.group("b_zone") or "", 0, cfg) if m.group("b_time") else None)
+        if m.group("a_date"):
+            date, rel, clock = _date(m.group("a_date"), year), None, _clock(m.group("a_time"))
+        elif m.group("b_time"):
+            date, rel, clock = _date(m.group("b_date"), year), None, _clock(m.group("b_time"))
+        elif m.group("c_rel") or m.group("d_rel"):
+            word = (m.group("c_rel") or m.group("d_rel")).lower()
+            date, rel, clock = None, 1 if word == "tomorrow" else 0, _clock(m.group("c_time") or m.group("d_time"))
+        else:
+            date, rel, clock = None, None, _clock(m.group("e_time"))
+        if clock is None:
+            continue
+        found.append((m, label, date, rel, clock))
+
     unlabeled = False
-    out = []
-    for i, (m, label) in enumerate(found):
-        if not label and not m.group("iso"):
-            label = next((lb for _, lb in found[i + 1:] if lb), None)
+    out: list[tuple[int, float]] = []
+    published = cfg.time.start + timedelta(hours=published_h or 0.0)
+    for i, (m, label, date, rel, clock) in enumerate(found):
+        if m.group("iso"):
+            dt = datetime.fromisoformat(m.group("iso"))
+            out.append((m.start(), to_hours(dt if dt.tzinfo else dt.replace(tzinfo=cfg.time.default_tz), cfg.time)))
+            continue
+        if not label:
+            label = next((lb for _, lb, *_ in found[i + 1:] if lb), None)
             unlabeled = unlabeled or label is None
-        out.append((m.start(), _ts_hours(m, label, cfg)))
+        tz = cfg.time.zones.get(label, cfg.time.default_tz) if label else cfg.time.default_tz
+        inherited = False
+        if date is None and rel is not None:
+            base = published.astimezone(tz) + timedelta(days=rel)
+            date = (base.year, base.month, base.day)
+        elif date is None:  # bare clock time: the date of the previous timestamp, else the published day
+            prev = (cfg.time.start + timedelta(hours=out[-1][1])) if out else published
+            base = prev.astimezone(tz)
+            date, inherited = (base.year, base.month, base.day), True
+        try:
+            dt = datetime(date[0], date[1], date[2], clock[0], clock[1], tzinfo=tz)
+        except ValueError:
+            continue
+        h = to_hours(dt, cfg.time)
+        if inherited and out and h < out[-1][1]:
+            h += 24.0  # "from 22:00 to 04:00": the end is the next day
+        out.append((m.start(), h))
     return out, unlabeled
 
 
@@ -368,7 +432,7 @@ def _modes(text: str) -> tuple[list[str], bool]:
 def _window(clause: str, published_h: float, cfg: NoticeConfig) -> tuple[float | None, float | None, bool, list[str]]:
     """(from_h, to_h, open_ended, notes) for one clause (NHT-1.4 §4, §5)."""
     notes = []
-    times, unlabeled = find_times(clause, cfg)
+    times, unlabeled = find_times(clause, cfg, published_h)
     if unlabeled:
         notes.append("no zone label: read as MYT")
     rel = _REL_START.search(clause)
@@ -459,7 +523,7 @@ def _read_clause(clause: str, ex: Extraction, cfg: NoticeConfig, published_h: fl
     # update / extension: "Update to N008: ... continues until 02 Dec 01:00 MYT" (§6)
     m = _UPDATE.search(clause)
     if m:
-        times, _ = find_times(clause, cfg)
+        times, _ = find_times(clause, cfg, published_h)
         by = _EXTEND_BY.search(clause)
         ext = Extension(ref=m.group(2), to_h=times[-1][1] if times and not by else None,
                         extend_by_h=float(by.group(1)) if by else None, hub=hubs[0][2] if hubs else None,

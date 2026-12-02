@@ -277,3 +277,14 @@ def test_impact_from_plan(client):
     assert {c["component"] for c in imp["cost"]["breakdown"]} >= {"movement", "departure_fixed", "lateness"}
     assert all(k["delivered_pct"] >= k["min_pct"] for k in imp["key_accounts"])
     assert imp["at_risk"] and imp["at_risk"][0]["status"] in ("undelivered", "late", "on_hold")
+
+
+def test_impact_is_seen_at_hour_h(client):
+    full = client.get(f"{API_PREFIX}/impact").json()
+    at96 = client.get(f"{API_PREFIX}/impact?h=96").json()
+    early = client.get(f"{API_PREFIX}/impact?h=5").json()
+    mid = client.get(f"{API_PREFIX}/impact?h=20").json()  # every shipment is ready by h29
+    assert at96["cost"]["total_cu"] == full["cost"]["total_cu"] and at96["service"] == full["service"]
+    assert early["service"]["shipments"] < mid["service"]["shipments"] < full["service"]["shipments"]
+    assert early["cost"]["total_cu"] < mid["cost"]["total_cu"] < full["cost"]["total_cu"]
+    assert client.get(f"{API_PREFIX}/impact?h=200").status_code == 400

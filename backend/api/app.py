@@ -215,12 +215,30 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
 
     @api.get("/impact", response_model=m.Impact)
     def impact(h: float | None = None):
+        """Impact as seen at hour h (contract §5.10): the shipments that have entered the network
+        by h (ready by h), the departures that have left by h and their approvals. No h, or the
+        end of the window, = the whole plan."""
         plan = state.plan
-        routes = list(plan.routes.values())
+        if h is not None and not 0 <= h <= state.max_h:
+            raise _err(400, "bad_request", f"h must be within 0-{state.max_h:g}")
+        whole = h is None or h >= state.max_h
+        routes = [r for r in plan.routes.values() if whole or r.shipment.ready_h <= h]
+        ids = {r.shipment.shipment_id for r in routes}
+        legs = state.network.legs
+        fixed = {lid: c for lid, c in plan.fixed_cost.items() if whole or (lid in legs and legs[lid].depart_h <= h)}
+        approvals = [a for a, _ in plan.approvals
+                     if whole or a in ids or (a.startswith("leg:") and a[4:] in fixed)]
+        ka_delivery: dict[str, list[int]] = {}
+        if whole:
+            ka_delivery = {a: list(v) for a, v in plan.ka_delivery.items()}
+        else:
+            for acct in plan.ka_delivery:
+                mine = [r for r in routes if r.shipment.account == acct]
+                ka_delivery[acct] = [sum(r.delivered for r in mine), len(mine)]
         managers = rules.get("contacts.account_managers")
         min_pct = float(rules.get("key_accounts.min_delivered_pct"))
         kas = []
-        for acct, (delivered, total) in plan.ka_delivery.items():
+        for acct, (delivered, total) in ka_delivery.items():
             mine = [r for r in routes if r.shipment.account == acct]
             pct = round(100.0 * delivered / total, 1) if total else 100.0
             kas.append(m.KeyAccountExposure(account=acct, name=KEY_ACCOUNT_NAMES.get(acct), account_manager=managers[acct],
@@ -237,8 +255,8 @@ def create_app(data_dir: Path = DATA_DIR, outputs_dir: Path = OUTPUTS_DIR, now=N
         for r in routes:
             for c in r.cost:
                 by_comp[c.component] = by_comp.get(c.component, 0.0) + c.amount
-        by_comp["departure_fixed"] = sum(plan.fixed_cost.values())
-        extra, _missing = CostModel(rules).approvals_cost(len(plan.approvals))
+        by_comp["departure_fixed"] = sum(fixed.values())
+        extra, _missing = CostModel(rules).approvals_cost(len(approvals))
         by_comp["approval_request"] = extra
         keys = {"movement": "cost.movement_per_kg", "departure_fixed": "cost.departure_fixed",
                 "lateness": "lateness.rate_per_h", "contract_breach": "breach.fixed_cost", "storage": "storage.free_h",
