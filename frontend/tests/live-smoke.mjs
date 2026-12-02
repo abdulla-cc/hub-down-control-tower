@@ -37,6 +37,21 @@ try {
   React.act(() => root.render(React.createElement(LiveApp)));
   await React.act(async () => { await wait(3000); });
   assert.match(document.body.textContent, /connected service/i);
+  const downloads = [];
+  const makeObjectUrl = URL.createObjectURL;
+  URL.createObjectURL = (blob) => { downloads.push({ blob }); return 'blob:control-tower-test'; };
+  URL.revokeObjectURL = () => {};
+  const anchorClick = dom.window.HTMLAnchorElement.prototype.click;
+  dom.window.HTMLAnchorElement.prototype.click = function () {
+    if (this.download) downloads.at(-1).filename = this.download;
+    else anchorClick.call(this);
+  };
+  const exportButton = document.querySelector('.export-button');
+  React.act(() => exportButton.click());
+  await React.act(async () => { await wait(1500); });
+  assert.equal(downloads[0]?.filename, 'control-tower-export.zip', 'Export must trigger a ZIP download');
+  assert.ok(downloads[0].blob.size > 0, 'Downloaded ZIP must contain data');
+  URL.createObjectURL = makeObjectUrl;
   const release = await fetch(`${base}/releases`).then((response) => response.json());
   if (release.applied) {
     assert.match(document.querySelector('.release-status')?.textContent || '', /PUM-4.*hour 5/s,
