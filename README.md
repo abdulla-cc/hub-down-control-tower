@@ -41,6 +41,11 @@ People decide. Nothing is sent in anyone's name, customs holds are never lifted 
 | **Sheraz** | Business analysis (BA Pack) and the presentation slides. |
 | **Hassan** | Frontend design: the five screens, the map, the chat. |
 
+## Submission documents
+
+- [`submission/BA_Pack.pdf`](submission/BA_Pack.pdf): the Business Analysis pack (4 pages): value case, decision playbook, autonomy policy, issues log and the hour-5 change note. By Sheraz.
+- [`submission/deck.pdf`](submission/deck.pdf): the 6-slide deck used for the demo and talk.
+
 ## Screens
 
 A menu at the top reaches every screen, and the **Ask the Tower** chat is docked on all of them.
