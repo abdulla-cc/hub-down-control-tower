@@ -29,7 +29,6 @@ export default function useLiveTower(networkHour) {
   }, []);
 
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get('mode') === 'scenario') { setState((current) => ({ ...current, mode: 'offline' })); return undefined; }
     let alive = true;
     const connect = async () => {
       try {
