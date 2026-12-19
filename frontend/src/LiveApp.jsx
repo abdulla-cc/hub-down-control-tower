@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import App from './App.jsx';
 import NetworkMap from './NetworkMap.jsx';
 import AddEmailDialog from './AddEmailDialog.jsx';
 import useLiveTower from './useLiveTower.js';
@@ -124,7 +123,6 @@ export default function LiveApp() {
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 5000); return () => clearTimeout(timer); }, [toast]);
   const provider = useMemo(() => createLiveNetworkProvider(tower.network, tower.events), [tower.network, tower.events]);
   if (tower.mode === 'connecting') return <div className="app"><main className="page-content"><div className="empty-state">Connecting to Control Tower service…</div></main></div>;
-  if (tower.mode === 'offline') return <App />;
   if (tower.mode === 'error') return <div className="app"><main className="page-content"><section className="card release-status" role="alert"><h1>Control Tower service unavailable</h1><p>{tower.error}</p><button className="button red" onClick={() => window.location.reload()}>Retry connection</button></section></main></div>;
   const openEmail = (id) => { setSelectedId(id); setTab(1); };
   const openSource = (key) => { setSource(key); if (/^[A-Z]\d{2,}/.test(key)) tower.api.email(key).then(setDetail).catch(() => {}); };

@@ -1,13 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { geoMercator, geoPath } from 'd3-geo';
-import { controlTowerService as service } from './services/controlTowerService.js';
+import * as mapData from './services/mapData.js';
 import { layoutHubLabels, placeRouteBadges } from './mapLayout.js';
 import GeographicCanvas from './GeographicCanvas.jsx';
 import BusIcon from './BusIcon.jsx';
-import ServiceState from './ServiceState.jsx';
 
-const START = service.start;
-const { countries, hubByCode, hubs, lanes } = service.network;
+const START = Date.parse('2026-12-01T00:00:00+08:00');  // window start, hour 0
+const { countries, hubByCode, hubs, lanes } = mapData;
 
 
 const WIDTH = 1000;
@@ -58,12 +57,12 @@ function DisruptionsPanel({ hour, onSelectHub, onSelectLane, onEmail, provider, 
 }
 
 function KeyAccountPanel({ impact, accounts, live, impactHour }) {
-  const displayedAccounts = accounts ?? (live ? [] : service.keyAccounts);
+  const displayedAccounts = accounts ?? [];
   return <section className="card geo-key-accounts"><div className="geo-panel-title">Key-account exposure</div><p>{live ? (impactHour == null ? 'Loading planner exposure...' : `Planner result at hour ${Number(impactHour.toFixed(2))} from the connected service.`) : `${impact.message} Account roster from KAC-2026.`}</p><div className="geo-account-list">{displayedAccounts.map((account) => <div key={account.code || account.account}><strong>{account.code || account.account} · {account.name}</strong><span>Manager: {account.manager || account.account_manager}</span><small>{live ? `${account.delivered_pct}% delivered; ${account.late} late; ${account.undelivered} undelivered` : 'Exposure: awaiting planner'}</small></div>)}</div></section>;
 }
 
 export default function NetworkMap({ hour, setHour, playing, setPlaying, onEmail, live }) {
-  const provider = live?.provider || service.network;
+  const provider = live.provider;
   const { activeEventsAt, effectiveEvent, hubEventsAt, laneEventsAt, noticeEvents } = provider;
   const [modes, setModes] = useState({ air: true, road: true });
   const [scope, setScope] = useState('selected');
@@ -87,7 +86,7 @@ export default function NetworkMap({ hour, setHour, playing, setPlaying, onEmail
   const selectHub = (code) => { setSelection({ type: 'hub', code }); setHovered(null); };
   const selectLane = (lane) => { setSelection({ type: 'lane', lane }); setHovered(null); };
   const cancelledCount = active.filter((event) => event.type === 'cancel' && scheduledLane(event)).length;
-  const impact = live ? (live.impact ? { state: 'ready', data: live.impact } : { state: 'loading', message: 'Loading planner impact...' }) : service.getImpact(hour);
+  const impact = live.impact ? { state: 'ready', data: live.impact } : { state: 'loading', message: 'Loading planner impact...' };
 
   return <>
     <div className="page-heading"><div><h1>Network and impact</h1><p>Real geographic hubs and scheduled lanes. {live ? 'Notice and planner state from the connected service.' : 'Scenario notices shown; planner impact is unavailable.'}</p></div>{!live && <span className="preview-label">Scenario data</span>}</div>

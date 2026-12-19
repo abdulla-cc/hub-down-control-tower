@@ -4,3 +4,7 @@ __pycache__/
 .env
 outputs/
 node_modules/
+
+# Organiser data (hackathon): not published. Put it in these folders locally, see README.
+data/
+releases/
